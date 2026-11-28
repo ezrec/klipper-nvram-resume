@@ -272,6 +272,20 @@ class NVRAMResume:
         self.reactor = self.printer.get_reactor()
         self.gcode = self.printer.lookup_object('gcode')
         gcode_macro = self.printer.load_object(config, 'gcode_macro')
+        # The default resume trusts (or homes) Z and then goes back to the
+        # recorded Z. A homing_override with set_position_z resets Z on every
+        # G28, G28 X Y included, so that would send the toolhead (or a belt
+        # printer's belt) by the whole recorded Z. Abort only, unless the
+        # user wrote a resume_gcode for this printer.
+        self.resume_blocked = None
+        if config.get('resume_gcode', None) is None \
+                and config.has_section('homing_override') \
+                and config.getsection('homing_override').get(
+                    'set_position_z', None) is not None:
+            self.resume_blocked = (
+                '[homing_override] set_position_z resets Z on every G28, so'
+                ' the default resume_gcode is unsafe; write a resume_gcode'
+                ' for this printer to enable resuming')
         self.resume_gcode = gcode_macro.load_template(
             config, 'resume_gcode', DEFAULT_RESUME)
         self.abort_gcode = gcode_macro.load_template(
@@ -329,6 +343,8 @@ class NVRAMResume:
             self.store = None
             return
         self.fan = lookup('fan', None)
+        if self.resume_blocked:
+            logging.warning('nvram_resume: %s', self.resume_blocked)
         # Let the bed thermistor report before deciding.
         self.reactor.register_timer(self._recover,
                                     self.reactor.monotonic() + 2.)
@@ -356,7 +372,10 @@ class NVRAMResume:
             return self.reactor.NEVER
         bed = self.bed.get_status(eventtime)['temperature']
         need = self.adhesion.get(filament, st['bed'] - self.margin)
-        resume = bed >= need
+        resume = bed >= need and not self.resume_blocked
+        if bed >= need and self.resume_blocked:
+            self.gcode.respond_info('nvram_resume: not resuming: %s'
+                                    % (self.resume_blocked,))
         if resume:
             self.pending = (name, off)
             self.file = name     # the resumed print keeps this record

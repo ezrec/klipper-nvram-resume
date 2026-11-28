@@ -274,5 +274,49 @@ else:
     out = render(DEFAULT_RESUME, 'xyz', near_top, Z=299.)
     assert 'G1 Z300.0625 F600' in out, out      # axis max minus Z_OFFSET
 
+# 11. the homing_override guard: set_position_z resets Z on every G28, so
+#     the default resume is blocked (abort still runs), unless the printer
+#     has its own resume_gcode.
+class FakeSection:
+    def __init__(self, opts, sections):
+        self.opts, self.sections = opts, sections
+
+    def get(self, k, default=None, **limits):
+        return self.opts.get(k, default)
+
+    getint = getfloat = get
+
+    def getlist(self, k, default=None):
+        return default
+
+    def has_section(self, name):
+        return name in self.sections
+
+    def getsection(self, name):
+        return FakeSection(self.sections[name], self.sections)
+
+    def get_printer(self):
+        return FakePrinter()
+
+    error = ValueError
+
+
+class FakePrinter:
+    def __getattr__(self, name):
+        return lambda *a, **kw: self
+
+    def load_object(self, config, name):
+        return self
+
+
+def guard(sections, opts=()):
+    return NVRAMResume(FakeSection(dict(opts), sections)).resume_blocked
+
+assert guard({}) is None
+assert guard({'homing_override': {'gcode': 'G28 X Y'}}) is None
+assert 'set_position_z' in guard({'homing_override': {'set_position_z': '0'}})
+assert guard({'homing_override': {'set_position_z': '0'}},
+             {'resume_gcode': 'NVRAM_RESUME_CONTINUE'}) is None
+
 os.unlink(f.name)
 print('nvram_resume self-check ok')

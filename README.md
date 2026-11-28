@@ -96,7 +96,8 @@ Without the memory chip the module logs `nvram_resume: no memory at i2c-1 0x50 .
 #   trusted (beds or gantries on lead screws, where homing Z would mean
 #   probing into the print). xyz: home everything, for printers whose Z
 #   homing moves away from the print (deltas, Z-max endstops). X and Y are
-#   always homed.
+#   always homed by the default templates; see "Kinematics" below for the
+#   printers they suit.
 #adhesion: PLA:40, PETG:55, PCTG:55, ABS:85, ASA:85
 #   Lowest bed temperature (C) at which a part of that filament type is
 #   assumed to still be stuck. These defaults are guesses: calibrate them
@@ -143,6 +144,15 @@ Commands:
 - **Excluded objects** (`EXCLUDE_OBJECT`) aren't restored.
 - **The adaptive mesh doesn't survive a reboot.** The default resume loads the `default` mesh profile if there is one. Setting `fade_end` (e.g. 10 mm) in `[bed_mesh]` makes that irrelevant beyond the first few millimetres.
 - **Filenames up to 1 KB.**
+
+## Kinematics
+
+The default `resume_gcode` and `abort_gcode` assume that X and Y can always be homed safely once the nozzle has moved 2–10 mm in +Z, and that +Z moves the nozzle away from the print.
+
+- **Cartesian, CoreXY, CoreXZ, IDEX and bed-slingers** (`home_axes: xy`): supported. On a bed-slinger, homing Y slides the part under a nozzle that's already 2 mm above its top layer. That's no different from a travel move during printing, and Y must be homed anyway, because a belt-driven bed doesn't hold its position unpowered.
+- **Deltas and printers with Z-max endstops** (`home_axes: xyz`): supported. Homing moves the nozzle away from the print. The resume then comes down to 2 mm above the recorded Z before moving in X/Y, so a delta doesn't move sideways near the top of its travel, where its reach is limited.
+- **Belt printers** (Z is the belt): the moves themselves are fine, since +Z advances the belt and carries the newest layer away from the nozzle. The belt can't be homed, so use `home_axes: xy`. However, belt printers usually have a `[homing_override]` with `set_position_z`, and Klipper applies that on every `G28`, `G28 X Y` included. The recorded Z would be overwritten and the final move back to it would roll the belt by the whole print. The module detects `set_position_z` and **disables the default resume**: it logs why and runs only the abort, which lifts before homing and then clears Z homing. To resume on such a printer, write a `resume_gcode` that homes X and Y without going through that override, for example `G28` replaced by your own homing moves, then `SET_KINEMATIC_POSITION Z={params.Z + params.Z_OFFSET}` *after* homing. Any other printer whose `homing_override` uses `set_position_z` is treated the same way.
+- **Polar printers:** not supported. The bed's rotation has no endstop and doesn't hold its position unpowered, so it can be neither homed nor trusted.
 
 ## Record format
 
