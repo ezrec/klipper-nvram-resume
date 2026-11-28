@@ -17,13 +17,12 @@ When Klipper comes up with a print still recorded (after a power cut, a Klipper 
 
 - **Bed still warm enough** (a short outage), it runs `resume_gcode`:
   1. Heat the bed, then the hotend.
-  2. Trust the recorded Z (`SET_KINEMATIC_POSITION`) and lift 2 mm.
-  3. Home X and Y only.
-  4. Restore fan, speed and flow factors, pressure advance and acceleration.
-  5. Move back to the recorded position and continue the file from the saved offset.
+  2. Home. With the default `home_axes: xy`, it trusts the recorded Z (`SET_KINEMATIC_POSITION`), lifts 2 mm and homes X and Y only. With `home_axes: xyz` (deltas, Z-max endstops) it homes everything.
+  3. Restore fan, speed and flow factors, pressure advance and acceleration.
+  4. Come back down to 2 mm above the recorded Z, move to the recorded X/Y, lower to Z, and continue the file from the saved offset.
 - **Bed too cold** (the part has probably let go), it runs `abort_gcode`:
   1. Heat the nozzle to free it from the plastic.
-  2. Lift 10 mm and home X and Y (no Z homing).
+  2. With `home_axes: xy`, lift 10 mm and home X and Y (Z is never homed into the print). With `xyz`, home everything.
   3. Turn the heaters off and forget the print.
 
 The thresholds come from the `adhesion` table, keyed by the `filament_type` that OrcaSlicer, PrusaSlicer, SuperSlicer and Bambu Studio write at the end of the G-code. Unknown types use the bed target minus `adhesion_margin`.
@@ -92,6 +91,12 @@ Without the memory chip the module logs `nvram_resume: no memory at i2c-1 0x50 .
 #   split at page boundaries and wait out each page's write cycle.
 #period: 1.0
 #   Seconds between progress records.
+#home_axes: xy
+#   Axes homed at power-up. xy: Z isn't homed, and the recorded Z is
+#   trusted (beds or gantries on lead screws, where homing Z would mean
+#   probing into the print). xyz: home everything, for printers whose Z
+#   homing moves away from the print (deltas, Z-max endstops). X and Y are
+#   always homed.
 #adhesion: PLA:40, PETG:55, PCTG:55, ABS:85, ASA:85
 #   Lowest bed temperature (C) at which a part of that filament type is
 #   assumed to still be stuck. These defaults are guesses: calibrate them
@@ -103,7 +108,7 @@ Without the memory chip the module logs `nvram_resume: no memory at i2c-1 0x50 .
 #   G-code templates run at power-up; see nvram_resume.py for the defaults.
 ```
 
-The templates get `params` (floats): `X Y Z` (G-code coordinates), `EXTRUDER BED` (targets), `FAN` (0–1), `SPEED FLOW` (factors), `PA`, `ACCEL`, `Z_OFFSET`, plus `FILE`, `FILAMENT` and `OFFSET`. The toolhead's real Z is `Z + Z_OFFSET`. A custom `resume_gcode` must end with `NVRAM_RESUME_CONTINUE`, which restarts the file at the offset. A custom `abort_gcode` should call `NVRAM_RESUME_CLEAR`.
+The templates get `params` (floats): `X Y Z` (G-code coordinates), `EXTRUDER BED` (targets), `FAN` (0–1), `SPEED FLOW` (factors), `PA`, `ACCEL`, `Z_OFFSET`, plus `FILE`, `FILAMENT`, `OFFSET` and `HOME_AXES` (`xy` or `xyz`). The toolhead's real Z is `Z + Z_OFFSET`. A custom `resume_gcode` must end with `NVRAM_RESUME_CONTINUE`, which restarts the file at the offset. A custom `abort_gcode` should call `NVRAM_RESUME_CLEAR`.
 
 Example override, parking at a fixed spot and switching off a relay-controlled bed:
 
@@ -133,7 +138,7 @@ Commands:
 
 - **No Z hop in the slicer.** Z must only change at layer changes, so the recorded Z is where the nozzle physically was. No vase mode.
 - **Relative extrusion (`M83`).** The E position isn't recorded.
-- **The Z axis must hold its position unpowered** (typical for lead screws). The steppers snapping to a full step on power loss is well under a layer height on common lead screws.
+- **With `home_axes: xy`, the Z axis must hold its position unpowered** (typical for lead screws). The steppers snapping to a full step on power loss is well under a layer height on common lead screws. With `xyz`, Z homing must move away from the print.
 - **One extruder and a `[heater_bed]`.**
 - **Excluded objects** (`EXCLUDE_OBJECT`) aren't restored.
 - **The adaptive mesh doesn't survive a reboot.** The default resume loads the `default` mesh profile if there is one. Setting `fade_end` (e.g. 10 mm) in `[bed_mesh]` makes that irrelevant beyond the first few millimetres.
@@ -176,7 +181,7 @@ python3 test_nvram_resume.py
 The test cuts power after every possible byte of each write sequence: a progress record (with the ring empty and wrapped), starting a new print over a cleared or a leftover record, clearing, resuming, and 32-byte EEPROM page splits. In each case it checks that a rebooted reader sees exactly the state before the write or the state after it, never a mix. It also flips every byte of a record and renders the default templates.
 
 Hardware checklist for a new printer:
-1. Z hold: move to a known height, cut mains for 30 s, and check the height with a feeler gauge.
+1. Z hold (`home_axes: xy` only): move to a known height, cut mains for 30 s, and check the height with a feeler gauge.
 2. Short outage: unplug mid-print for about 10 s; expect a resume with aligned layers.
 3. Long outage: unplug until the bed is below the threshold; expect nozzle heat, XY home, and the heaters off.
 4. Log the bed's cooling curve during step 3 and tune `adhesion`.

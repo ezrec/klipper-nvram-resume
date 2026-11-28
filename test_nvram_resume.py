@@ -222,7 +222,8 @@ for i in range(REC_SIZE):
     assert Store(m).resolve(path_of) == want('a', 3), i
 
 # 10. the default templates render (Klipper's Jinja delimiters), with and
-#     without a bed mesh, and the abort lift is capped at axis_maximum.
+#     without a bed mesh, for both home_axes settings, and lifts are capped
+#     at axis_maximum.
 try:
     import jinja2
 except ImportError:
@@ -230,26 +231,48 @@ except ImportError:
 else:
     env = jinja2.Environment('{%', '%}', '{', '}',
                              extensions=['jinja2.ext.do'])
-    params = dict({k.upper(): v for k, v in zip(FIELDS, S(3))},
-                  FILE='a b.gcode', FILAMENT='PCTG', OFFSET=L[3])
+
+    def render(tmpl, home, printer, **kw):
+        params = dict({k.upper(): v for k, v in zip(FIELDS, S(3))},
+                      FILE='a b.gcode', FILAMENT='PCTG', OFFSET=L[3],
+                      HOME_AXES=home)
+        params.update(kw)
+        lines = env.from_string(tmpl).render(params=params, printer=printer)
+        return [l.strip() for l in lines.split('\n') if l.strip()]
+
     toolhead = {'axis_maximum': {'z': 300.}}
     for printer in ({'toolhead': toolhead,
                      'bed_mesh': {'profiles': {'default': {}}}},
                     {'toolhead': toolhead}):
-        out = env.from_string(DEFAULT_RESUME).render(params=params,
-                                                     printer=printer)
-        assert 'SET_KINEMATIC_POSITION Z=0.3125 SET_HOMED=Z' in out, out
+        # trusted Z (S(3): Z=0.375, Z_OFFSET=-0.0625)
+        out = render(DEFAULT_RESUME, 'xy', printer)
+        assert out.index('SET_KINEMATIC_POSITION Z=0.3125 SET_HOMED=Z') \
+            < out.index('G1 Z2 F600') < out.index('G28 X Y'), out
         assert ('BED_MESH_PROFILE LOAD=default' in out) \
             == ('bed_mesh' in printer)
         assert 'M106 S128' in out and 'M220 S125.0' in out, out
-        assert out.strip().endswith('NVRAM_RESUME_CONTINUE'), out
-        out = env.from_string(DEFAULT_ABORT).render(params=params,
-                                                    printer=printer)
-        assert 'G1 Z10 F600' in out and 'NVRAM_RESUME_CLEAR' in out, out
-    near_top = dict(params, Z=295.)
-    out = env.from_string(DEFAULT_ABORT).render(params=near_top,
-                                                printer={'toolhead': toolhead})
+        # approach: above the print, then XY, then down
+        assert out.index('G1 Z2.375 F600') < out.index('G1 X3.5 Y3.25 F6000') \
+            < out.index('G1 Z0.375 F600'), out
+        assert out[-1] == 'NVRAM_RESUME_CONTINUE', out
+        out = render(DEFAULT_ABORT, 'xy', printer)
+        assert out.index('G1 Z10 F600') < out.index('G28 X Y') \
+            < out.index('SET_KINEMATIC_POSITION CLEAR_HOMED=Z'), out
+        assert 'NVRAM_RESUME_CLEAR' in out, out
+        # homed Z (delta): plain G28, nothing assumes the recorded Z
+        for tmpl in (DEFAULT_RESUME, DEFAULT_ABORT):
+            out = render(tmpl, 'xyz', printer)
+            assert 'G28' in out and 'G28 X Y' not in out, out
+            assert not any(l.startswith('SET_KINEMATIC_POSITION')
+                           for l in out), out
+        out = render(DEFAULT_RESUME, 'xyz', printer)
+        assert out.index('G28') < out.index('G1 Z2.375 F600') \
+            < out.index('G1 X3.5 Y3.25 F6000'), out
+    near_top = {'toolhead': toolhead}
+    out = render(DEFAULT_ABORT, 'xy', near_top, Z=295.)
     assert 'G1 Z5.0625 F600' in out, out
+    out = render(DEFAULT_RESUME, 'xyz', near_top, Z=299.)
+    assert 'G1 Z300.0625 F600' in out, out      # axis max minus Z_OFFSET
 
 os.unlink(f.name)
 print('nvram_resume self-check ok')

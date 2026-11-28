@@ -206,20 +206,27 @@ def filament_type(path):
 
 # Templates get params: X Y Z EXTRUDER BED FAN SPEED FLOW PA ACCEL Z_OFFSET
 # (floats; G-code coordinates, FAN 0..1, SPEED/FLOW as factors) plus FILE,
-# FILAMENT and OFFSET. The toolhead's real Z is Z + Z_OFFSET.
+# FILAMENT, OFFSET and HOME_AXES ('xy' or 'xyz', from the config). The
+# toolhead's real Z is Z + Z_OFFSET. With HOME_AXES 'xy', Z isn't homed: the
+# recorded Z is trusted (the axis must hold unpowered). With 'xyz' (deltas,
+# Z-max endstops: homing moves away from the print) everything is homed.
 DEFAULT_RESUME = """
 M117 Power loss: reheating bed
 M190 S{params.BED}
 M117 Power loss: reheating nozzle
 M109 S{params.EXTRUDER}
-SET_KINEMATIC_POSITION Z={params.Z + params.Z_OFFSET} SET_HOMED=Z
-SET_GCODE_OFFSET Z={params.Z_OFFSET}
 M83
 G1 E-1 F1800
+{% if 'z' in params.HOME_AXES %}
+G28
+{% else %}
+SET_KINEMATIC_POSITION Z={params.Z + params.Z_OFFSET} SET_HOMED=Z
 G91
 G1 Z{[2, printer.toolhead.axis_maximum.z - params.Z - params.Z_OFFSET]|min} F600
 G90
 G28 X Y
+{% endif %}
+SET_GCODE_OFFSET Z={params.Z_OFFSET}
 {% if 'bed_mesh' in printer and 'default' in printer.bed_mesh.profiles %}
 BED_MESH_PROFILE LOAD=default
 {% endif %}
@@ -228,6 +235,7 @@ M220 S{params.SPEED * 100}
 M221 S{params.FLOW * 100}
 SET_PRESSURE_ADVANCE ADVANCE={params.PA}
 SET_VELOCITY_LIMIT ACCEL={params.ACCEL}
+G1 Z{[params.Z + 2, printer.toolhead.axis_maximum.z - params.Z_OFFSET]|min} F600
 G1 X{params.X} Y{params.Y} F6000
 G1 Z{params.Z} F600
 G1 E1 F1800
@@ -238,14 +246,18 @@ NVRAM_RESUME_CONTINUE
 DEFAULT_ABORT = """
 M117 Power loss: freeing nozzle
 M109 S{params.EXTRUDER}
-SET_KINEMATIC_POSITION Z={params.Z + params.Z_OFFSET} SET_HOMED=Z
 M83
 G1 E-5 F1800
+{% if 'z' in params.HOME_AXES %}
+G28
+{% else %}
+SET_KINEMATIC_POSITION Z={params.Z + params.Z_OFFSET} SET_HOMED=Z
 G91
 G1 Z{[10, printer.toolhead.axis_maximum.z - params.Z - params.Z_OFFSET]|min} F600
 G90
 G28 X Y
 SET_KINEMATIC_POSITION CLEAR_HOMED=Z
+{% endif %}
 M104 S0
 M140 S0
 M107
@@ -269,6 +281,11 @@ class NVRAMResume:
         # 0 for FRAM; the page size (e.g. 64 for a 24LC256) for an EEPROM.
         self.page_size = config.getint('page_size', 0, minval=0)
         self.period = config.getfloat('period', 1., above=0.)
+        # Axes homed at power-up; the rest are trusted to have held still.
+        self.home_axes = ''.join(
+            a for a in 'xyz' if a in config.get('home_axes', 'xy').lower())
+        if self.home_axes not in ('xy', 'xyz'):
+            raise config.error('nvram_resume: home_axes must be xy or xyz')
         self.margin = config.getfloat('adhesion_margin', 15.)
         self.adhesion = {}
         for item in config.getlist('adhesion', ('PLA:40', 'PETG:55',
@@ -352,7 +369,8 @@ class NVRAMResume:
         def run(e):
             ctx = tmpl.create_template_context()
             ctx['params'] = dict({k.upper(): v for k, v in st.items()},
-                                 FILE=name, FILAMENT=filament, OFFSET=off)
+                                 FILE=name, FILAMENT=filament, OFFSET=off,
+                                 HOME_AXES=self.home_axes)
             self.gcode.run_script(tmpl.render(ctx))
         self.reactor.register_callback(run)
         return self.reactor.NEVER
