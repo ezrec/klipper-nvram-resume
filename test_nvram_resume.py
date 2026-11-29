@@ -221,102 +221,57 @@ for i in range(REC_SIZE):
     m.b[newest + i] ^= 0x01
     assert Store(m).resolve(path_of) == want('a', 3), i
 
-# 10. the default templates render (Klipper's Jinja delimiters), with and
-#     without a bed mesh, for both home_axes settings, and lifts are capped
-#     at axis_maximum.
+# 10. the example macros render (Klipper's config parser and Jinja
+#     delimiters) from the parameters nvram_resume passes, with and without
+#     a bed mesh, and lifts are capped at axis_maximum.
 try:
     import jinja2
 except ImportError:
-    print('jinja2 not installed; skipping template rendering checks')
+    print('jinja2 not installed; skipping macro rendering checks')
 else:
-    env = jinja2.Environment('{%', '%}', '{', '}',
-                             extensions=['jinja2.ext.do'])
+    import configparser
+    cfg = configparser.RawConfigParser(strict=False,
+                                       inline_comment_prefixes=(';', '#'))
+    cfg.read(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          'nvram_resume_macros.cfg'))
+    env = jinja2.Environment('{%', '%}', '{', '}')
 
-    def render(tmpl, home, printer, **kw):
-        params = dict({k.upper(): v for k, v in zip(FIELDS, S(3))},
-                      FILE='a b.gcode', FILAMENT='PCTG', OFFSET=L[3],
-                      HOME_AXES=home)
-        params.update(kw)
-        lines = env.from_string(tmpl).render(params=params, printer=printer)
-        return [l.strip() for l in lines.split('\n') if l.strip()]
+    def render(macro, printer, **kw):
+        st = dict(zip(FIELDS, S(3)), **kw)
+        line = macro_call('NVRAM_RESUME_' + macro, st)
+        name, *args = line.split()
+        assert name == 'NVRAM_RESUME_' + macro, line
+        params = dict(a.split('=', 1) for a in args)    # strings, as Klipper
+        tmpl = cfg.get('gcode_macro ' + name, 'gcode')
+        out = env.from_string(tmpl).render(params=params, printer=printer)
+        return [l.strip() for l in out.split('\n') if l.strip()]
 
     toolhead = {'axis_maximum': {'z': 300.}}
     for printer in ({'toolhead': toolhead,
                      'bed_mesh': {'profiles': {'default': {}}}},
                     {'toolhead': toolhead}):
         # trusted Z (S(3): Z=0.375, Z_OFFSET=-0.0625)
-        out = render(DEFAULT_RESUME, 'xy', printer)
+        out = render('CONTINUE', printer)
         assert out.index('SET_KINEMATIC_POSITION Z=0.3125 SET_HOMED=Z') \
             < out.index('G1 Z2 F600') < out.index('G28 X Y'), out
         assert ('BED_MESH_PROFILE LOAD=default' in out) \
             == ('bed_mesh' in printer)
         assert 'M106 S128' in out and 'M220 S125.0' in out, out
+        assert 'SET_PRESSURE_ADVANCE ADVANCE=0.03125' in out, out
+        assert 'M190 S70' in out and 'M109 S245' in out, out
         # approach: above the print, then XY, then down
-        assert out.index('G1 Z2.375 F600') < out.index('G1 X3.5 Y3.25 F6000') \
+        assert out.index('G1 Z2.375 F600') \
+            < out.index('G1 X3.5 Y3.25 F6000') \
             < out.index('G1 Z0.375 F600'), out
-        assert out[-1] == 'NVRAM_RESUME_CONTINUE', out
-        out = render(DEFAULT_ABORT, 'xy', printer)
+        assert out[-1] == 'NVRAM_RESUME_PRINT', out
+        out = render('CANCEL', printer)
         assert out.index('G1 Z10 F600') < out.index('G28 X Y') \
             < out.index('SET_KINEMATIC_POSITION CLEAR_HOMED=Z'), out
         assert 'NVRAM_RESUME_CLEAR' in out, out
-        # homed Z (delta): plain G28, nothing assumes the recorded Z
-        for tmpl in (DEFAULT_RESUME, DEFAULT_ABORT):
-            out = render(tmpl, 'xyz', printer)
-            assert 'G28' in out and 'G28 X Y' not in out, out
-            assert not any(l.startswith('SET_KINEMATIC_POSITION')
-                           for l in out), out
-        out = render(DEFAULT_RESUME, 'xyz', printer)
-        assert out.index('G28') < out.index('G1 Z2.375 F600') \
-            < out.index('G1 X3.5 Y3.25 F6000'), out
-    near_top = {'toolhead': toolhead}
-    out = render(DEFAULT_ABORT, 'xy', near_top, Z=295.)
+    out = render('CANCEL', {'toolhead': toolhead}, z=295.)
     assert 'G1 Z5.0625 F600' in out, out
-    out = render(DEFAULT_RESUME, 'xyz', near_top, Z=299.)
+    out = render('CONTINUE', {'toolhead': toolhead}, z=299.)
     assert 'G1 Z300.0625 F600' in out, out      # axis max minus Z_OFFSET
-
-# 11. the homing_override guard: set_position_z resets Z on every G28, so
-#     the default resume is blocked (abort still runs), unless the printer
-#     has its own resume_gcode.
-class FakeSection:
-    def __init__(self, opts, sections):
-        self.opts, self.sections = opts, sections
-
-    def get(self, k, default=None, **limits):
-        return self.opts.get(k, default)
-
-    getint = getfloat = get
-
-    def getlist(self, k, default=None):
-        return default
-
-    def has_section(self, name):
-        return name in self.sections
-
-    def getsection(self, name):
-        return FakeSection(self.sections[name], self.sections)
-
-    def get_printer(self):
-        return FakePrinter()
-
-    error = ValueError
-
-
-class FakePrinter:
-    def __getattr__(self, name):
-        return lambda *a, **kw: self
-
-    def load_object(self, config, name):
-        return self
-
-
-def guard(sections, opts=()):
-    return NVRAMResume(FakeSection(dict(opts), sections)).resume_blocked
-
-assert guard({}) is None
-assert guard({'homing_override': {'gcode': 'G28 X Y'}}) is None
-assert 'set_position_z' in guard({'homing_override': {'set_position_z': '0'}})
-assert guard({'homing_override': {'set_position_z': '0'}},
-             {'resume_gcode': 'NVRAM_RESUME_CONTINUE'}) is None
 
 os.unlink(f.name)
 print('nvram_resume self-check ok')

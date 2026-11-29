@@ -15,15 +15,17 @@ Most Klipper power-loss scripts save progress to a file on the host's SD card, t
 
 When Klipper comes up with a print still recorded (after a power cut, a Klipper restart or a crash alike; to stop a print, cancel it), the module compares the bed's *current* temperature with an adhesion threshold for the print's filament:
 
-- **Bed still warm enough** (a short outage), it runs `resume_gcode`:
-  1. Heat the bed, then the hotend.
-  2. Home. With the default `home_axes: xy`, it trusts the recorded Z (`SET_KINEMATIC_POSITION`), lifts 2 mm and homes X and Y only. With `home_axes: xyz` (deltas, Z-max endstops) it homes everything.
-  3. Restore fan, speed and flow factors, pressure advance and acceleration.
-  4. Come back down to 2 mm above the recorded Z, move to the recorded X/Y, lower to Z, and continue the file from the saved offset.
-- **Bed too cold** (the part has probably let go), it runs `abort_gcode`:
-  1. Heat the nozzle to free it from the plastic.
-  2. With `home_axes: xy`, lift 10 mm and home X and Y (Z is never homed into the print). With `xyz`, home everything.
-  3. Turn the heaters off and forget the print.
+- **Bed still warm enough** (a short outage), it runs your `NVRAM_RESUME_CONTINUE` macro. The example macro:
+  1. Heats the bed, then the hotend.
+  2. Trusts the recorded Z (`SET_KINEMATIC_POSITION`), lifts 2 mm and homes X and Y only.
+  3. Restores fan, speed and flow factors, pressure advance and acceleration.
+  4. Comes back down to 2 mm above the recorded Z, moves to the recorded X/Y, lowers to Z, and continues the file from the saved offset (`NVRAM_RESUME_PRINT`).
+- **Bed too cold** (the part has probably let go), it runs your `NVRAM_RESUME_CANCEL` macro. The example macro:
+  1. Heats the nozzle to free it from the plastic.
+  2. Lifts 10 mm and homes X and Y (Z is never homed into the print).
+  3. Turns the heaters off and forgets the print (`NVRAM_RESUME_CLEAR`).
+
+Both macros get the recorded state as parameters, so what recovery actually does is ordinary G-code macros you can read and change, with no Python involved. If the macro isn't defined, the module says so and keeps the record.
 
 The thresholds come from the `adhesion` table, keyed by the `filament_type` that OrcaSlicer, PrusaSlicer, SuperSlicer and Bambu Studio write at the end of the G-code. Unknown types use the bed target minus `adhesion_margin`.
 
@@ -60,9 +62,15 @@ sudo systemctl restart klipper         # a plain RESTART keeps old Python module
 
 `install.sh` also adds the symlink to `~/klipper/.git/info/exclude`, so the Klipper checkout stays clean. Re-run it if a Klipper re-clone drops the link.
 
-Add to `printer.cfg`:
+Copy the example macros next to `printer.cfg` (a copy, not a link: they're yours to adapt), then add to `printer.cfg`:
+
+```sh
+cp ~/klipper-nvram-resume/nvram_resume_macros.cfg ~/printer_data/config/
+```
 
 ```ini
+[include nvram_resume_macros.cfg]
+
 [nvram_resume]
 adhesion: PLA:40, PETG:55, PCTG:55, ABS:85, ASA:85
 ```
@@ -91,34 +99,40 @@ Without the memory chip the module logs `nvram_resume: no memory at i2c-1 0x50 .
 #   split at page boundaries and wait out each page's write cycle.
 #period: 1.0
 #   Seconds between progress records.
-#home_axes: xy
-#   Axes homed at power-up. xy: Z isn't homed, and the recorded Z is
-#   trusted (beds or gantries on lead screws, where homing Z would mean
-#   probing into the print). xyz: home everything, for printers whose Z
-#   homing moves away from the print (deltas, Z-max endstops). X and Y are
-#   always homed by the default templates; see "Kinematics" below for the
-#   printers they suit.
 #adhesion: PLA:40, PETG:55, PCTG:55, ABS:85, ASA:85
 #   Lowest bed temperature (C) at which a part of that filament type is
 #   assumed to still be stuck. These defaults are guesses: calibrate them
 #   from your bed's cooling curve.
 #adhesion_margin: 15
 #   For filament types not in the table: bed target minus this.
-#resume_gcode:
-#abort_gcode:
-#   G-code templates run at power-up; see nvram_resume.py for the defaults.
 ```
 
-The templates get `params` (floats): `X Y Z` (G-code coordinates), `EXTRUDER BED` (targets), `FAN` (0–1), `SPEED FLOW` (factors), `PA`, `ACCEL`, `Z_OFFSET`, plus `FILE`, `FILAMENT`, `OFFSET` and `HOME_AXES` (`xy` or `xyz`). The toolhead's real Z is `Z + Z_OFFSET`. A custom `resume_gcode` must end with `NVRAM_RESUME_CONTINUE`, which restarts the file at the offset. A custom `abort_gcode` should call `NVRAM_RESUME_CLEAR`.
+## Macros
 
-Example override, parking at a fixed spot and switching off a relay-controlled bed:
+At power-up the module runs `NVRAM_RESUME_CONTINUE` or `NVRAM_RESUME_CANCEL` with these parameters, all numbers:
+
+| Parameter | Value |
+|---|---|
+| `X` `Y` `Z` | G-code position |
+| `EXTRUDER` `BED` | target temperatures |
+| `FAN` | part fan, 0–1 |
+| `SPEED` `FLOW` | `M220`/`M221` factors (1 = 100 %) |
+| `PA` | pressure advance |
+| `ACCEL` | max acceleration |
+| `Z_OFFSET` | `SET_GCODE_OFFSET` Z; the toolhead's real Z is `Z + Z_OFFSET` |
+
+Parameters arrive as strings, as with any macro: use `params.Z|float` for arithmetic. `NVRAM_RESUME_CONTINUE` must end with `NVRAM_RESUME_PRINT`, which continues the file at the recorded offset. `NVRAM_RESUME_CANCEL` should call `NVRAM_RESUME_CLEAR`; otherwise it runs again at the next start.
+
+[`nvram_resume_macros.cfg`](nvram_resume_macros.cfg) is the example to start from. It suits printers whose Z axis holds still unpowered; for other kinematics see [Kinematics](#kinematics). Typical changes are a fixed parking spot, a purge before continuing, or switching off a relay-controlled bed:
 
 ```ini
-abort_gcode:
+[gcode_macro NVRAM_RESUME_CANCEL]
+gcode:
+    {% set z = params.Z|float + params.Z_OFFSET|float %}
     M109 S{params.EXTRUDER}
-    SET_KINEMATIC_POSITION Z={params.Z + params.Z_OFFSET} SET_HOMED=Z
     M83
     G1 E-5 F1800
+    SET_KINEMATIC_POSITION Z={z} SET_HOMED=Z
     G91
     G1 Z10 F600
     G90
@@ -133,25 +147,25 @@ abort_gcode:
 Commands:
 - `NVRAM_RESUME_STATUS` shows the stored print record and its newest progress records.
 - `NVRAM_RESUME_CLEAR` forgets the recorded print.
-- `NVRAM_RESUME_CONTINUE` is used by `resume_gcode`.
+- `NVRAM_RESUME_PRINT` continues the recovered file from the recorded offset; `NVRAM_RESUME_CONTINUE` ends with it.
 
 ## Requirements and limits
 
 - **No Z hop in the slicer.** Z must only change at layer changes, so the recorded Z is where the nozzle physically was. No vase mode.
 - **Relative extrusion (`M83`).** The E position isn't recorded.
-- **With `home_axes: xy`, the Z axis must hold its position unpowered** (typical for lead screws). The steppers snapping to a full step on power loss is well under a layer height on common lead screws. With `xyz`, Z homing must move away from the print.
+- **With the example macros, the Z axis must hold its position unpowered** (typical for lead screws). The steppers snapping to a full step on power loss is well under a layer height on common lead screws.
 - **One extruder and a `[heater_bed]`.**
 - **Excluded objects** (`EXCLUDE_OBJECT`) aren't restored.
-- **The adaptive mesh doesn't survive a reboot.** The default resume loads the `default` mesh profile if there is one. Setting `fade_end` (e.g. 10 mm) in `[bed_mesh]` makes that irrelevant beyond the first few millimetres.
+- **The adaptive mesh doesn't survive a reboot.** The example resume loads the `default` mesh profile if there is one. Setting `fade_end` (e.g. 10 mm) in `[bed_mesh]` makes that irrelevant beyond the first few millimetres.
 - **Filenames up to 1 KB.**
 
 ## Kinematics
 
-The default `resume_gcode` and `abort_gcode` assume that X and Y can always be homed safely once the nozzle has moved 2–10 mm in +Z, and that +Z moves the nozzle away from the print.
+The example macros assume that Z holds still unpowered and that X and Y can be homed safely once the nozzle has moved 2–10 mm in +Z.
 
-- **Cartesian, CoreXY, CoreXZ, IDEX and bed-slingers** (`home_axes: xy`): supported. On a bed-slinger, homing Y slides the part under a nozzle that's already 2 mm above its top layer. That's no different from a travel move during printing, and Y must be homed anyway, because a belt-driven bed doesn't hold its position unpowered.
-- **Deltas and printers with Z-max endstops** (`home_axes: xyz`): supported. Homing moves the nozzle away from the print. The resume then comes down to 2 mm above the recorded Z before moving in X/Y, so a delta doesn't move sideways near the top of its travel, where its reach is limited.
-- **Belt printers** (Z is the belt): the moves themselves are fine, since +Z advances the belt and carries the newest layer away from the nozzle. The belt can't be homed, so use `home_axes: xy`. However, belt printers usually have a `[homing_override]` with `set_position_z`, and Klipper applies that on every `G28`, `G28 X Y` included. The recorded Z would be overwritten and the final move back to it would roll the belt by the whole print. The module detects `set_position_z` and **disables the default resume**: it logs why and runs only the abort, which lifts before homing and then clears Z homing. To resume on such a printer, write a `resume_gcode` that homes X and Y without going through that override, for example `G28` replaced by your own homing moves, then `SET_KINEMATIC_POSITION Z={params.Z + params.Z_OFFSET}` *after* homing. Any other printer whose `homing_override` uses `set_position_z` is treated the same way.
+- **Cartesian, CoreXY, CoreXZ, IDEX and bed-slingers:** use them as they are. On a bed-slinger, homing Y slides the part under a nozzle that's already 2 mm above its top layer. That's no different from a travel move during printing, and Y must be homed anyway, because a belt-driven bed doesn't hold its position unpowered.
+- **Deltas and printers with Z-max endstops:** replace each block marked `home` in the macros with a plain `G28`. Homing moves the nozzle away from the print. The resume then comes down to 2 mm above the recorded Z before moving in X/Y, so a delta doesn't move sideways near the top of its travel, where its reach is limited.
+- **Belt printers** (Z is the belt): +Z advances the belt and carries the newest layer away from the nozzle, so the lifts are fine, and the belt can't be homed: use the example macros, with homing moves that suit your printer.
 - **Polar printers:** not supported. The bed's rotation has no endstop and doesn't hold its position unpowered, so it can be neither homed nor trusted.
 
 ## Record format
@@ -188,10 +202,10 @@ The newest record is the valid one with the highest `age`, and the next write go
 python3 test_nvram_resume.py
 ```
 
-The test cuts power after every possible byte of each write sequence: a progress record (with the ring empty and wrapped), starting a new print over a cleared or a leftover record, clearing, resuming, and 32-byte EEPROM page splits. In each case it checks that a rebooted reader sees exactly the state before the write or the state after it, never a mix. It also flips every byte of a record and renders the default templates.
+The test cuts power after every possible byte of each write sequence: a progress record (with the ring empty and wrapped), starting a new print over a cleared or a leftover record, clearing, resuming, and 32-byte EEPROM page splits. In each case it checks that a rebooted reader sees exactly the state before the write or the state after it, never a mix. It also flips every byte of a record and renders the example macros from the parameters the module passes.
 
 Hardware checklist for a new printer:
-1. Z hold (`home_axes: xy` only): move to a known height, cut mains for 30 s, and check the height with a feeler gauge.
+1. Z hold (unless your macros home Z): move to a known height, cut mains for 30 s, and check the height with a feeler gauge.
 2. Short outage: unplug mid-print for about 10 s; expect a resume with aligned layers.
 3. Long outage: unplug until the bed is below the threshold; expect nozzle heat, XY home, and the heaters off.
 4. Log the bed's cooling curve during step 3 and tune `adhesion`.

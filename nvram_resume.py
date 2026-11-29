@@ -32,8 +32,11 @@
 #
 # At klippy:ready (after a power cut, a Klipper restart or a crash alike; a
 # human who restarts Klipper mid-print can cancel it), the newest record of
-# a recorded print is read and resume_gcode or abort_gcode is run depending
-# on whether the bed is still at the filament's adhesion temperature. A
+# a recorded print is read and the user's NVRAM_RESUME_CONTINUE or
+# NVRAM_RESUME_CANCEL macro is run (with the recorded state as parameters),
+# depending on whether the bed is still at the filament's adhesion
+# temperature. NVRAM_RESUME_CONTINUE ends with NVRAM_RESUME_PRINT;
+# NVRAM_RESUME_CANCEL with NVRAM_RESUME_CLEAR. A
 # resume keeps the same print record and just adds progress.
 #
 # Install: see README.md (install.sh links this file into klippy/extras/).
@@ -204,66 +207,9 @@ def filament_type(path):
     return m.group(1).strip().upper() if m else ''
 
 
-# Templates get params: X Y Z EXTRUDER BED FAN SPEED FLOW PA ACCEL Z_OFFSET
-# (floats; G-code coordinates, FAN 0..1, SPEED/FLOW as factors) plus FILE,
-# FILAMENT, OFFSET and HOME_AXES ('xy' or 'xyz', from the config). The
-# toolhead's real Z is Z + Z_OFFSET. With HOME_AXES 'xy', Z isn't homed: the
-# recorded Z is trusted (the axis must hold unpowered). With 'xyz' (deltas,
-# Z-max endstops: homing moves away from the print) everything is homed.
-DEFAULT_RESUME = """
-M117 Power loss: reheating bed
-M190 S{params.BED}
-M117 Power loss: reheating nozzle
-M109 S{params.EXTRUDER}
-M83
-G1 E-1 F1800
-{% if 'z' in params.HOME_AXES %}
-G28
-{% else %}
-SET_KINEMATIC_POSITION Z={params.Z + params.Z_OFFSET} SET_HOMED=Z
-G91
-G1 Z{[2, printer.toolhead.axis_maximum.z - params.Z - params.Z_OFFSET]|min} F600
-G90
-G28 X Y
-{% endif %}
-SET_GCODE_OFFSET Z={params.Z_OFFSET}
-{% if 'bed_mesh' in printer and 'default' in printer.bed_mesh.profiles %}
-BED_MESH_PROFILE LOAD=default
-{% endif %}
-M106 S{(params.FAN * 255)|round|int}
-M220 S{params.SPEED * 100}
-M221 S{params.FLOW * 100}
-SET_PRESSURE_ADVANCE ADVANCE={params.PA}
-SET_VELOCITY_LIMIT ACCEL={params.ACCEL}
-G1 Z{[params.Z + 2, printer.toolhead.axis_maximum.z - params.Z_OFFSET]|min} F600
-G1 X{params.X} Y{params.Y} F6000
-G1 Z{params.Z} F600
-G1 E1 F1800
-M117 Power loss: resuming
-NVRAM_RESUME_CONTINUE
-"""
-
-DEFAULT_ABORT = """
-M117 Power loss: freeing nozzle
-M109 S{params.EXTRUDER}
-M83
-G1 E-5 F1800
-{% if 'z' in params.HOME_AXES %}
-G28
-{% else %}
-SET_KINEMATIC_POSITION Z={params.Z + params.Z_OFFSET} SET_HOMED=Z
-G91
-G1 Z{[10, printer.toolhead.axis_maximum.z - params.Z - params.Z_OFFSET]|min} F600
-G90
-G28 X Y
-SET_KINEMATIC_POSITION CLEAR_HOMED=Z
-{% endif %}
-M104 S0
-M140 S0
-M107
-NVRAM_RESUME_CLEAR
-M117 Power loss: print aborted
-"""
+def macro_call(name, st):
+    """The G-code line that hands the recorded state to a user macro."""
+    return name + ''.join(' %s=%.7g' % (k.upper(), st[k]) for k in FIELDS)
 
 
 class NVRAMResume:
@@ -271,35 +217,11 @@ class NVRAMResume:
         self.printer = config.get_printer()
         self.reactor = self.printer.get_reactor()
         self.gcode = self.printer.lookup_object('gcode')
-        gcode_macro = self.printer.load_object(config, 'gcode_macro')
-        # The default resume trusts (or homes) Z and then goes back to the
-        # recorded Z. A homing_override with set_position_z resets Z on every
-        # G28, G28 X Y included, so that would send the toolhead (or a belt
-        # printer's belt) by the whole recorded Z. Abort only, unless the
-        # user wrote a resume_gcode for this printer.
-        self.resume_blocked = None
-        if config.get('resume_gcode', None) is None \
-                and config.has_section('homing_override') \
-                and config.getsection('homing_override').get(
-                    'set_position_z', None) is not None:
-            self.resume_blocked = (
-                '[homing_override] set_position_z resets Z on every G28, so'
-                ' the default resume_gcode is unsafe; write a resume_gcode'
-                ' for this printer to enable resuming')
-        self.resume_gcode = gcode_macro.load_template(
-            config, 'resume_gcode', DEFAULT_RESUME)
-        self.abort_gcode = gcode_macro.load_template(
-            config, 'abort_gcode', DEFAULT_ABORT)
         self.i2c_bus = config.getint('i2c_bus', 1)
         self.i2c_address = int(config.get('i2c_address', '0x50'), 0)
         # 0 for FRAM; the page size (e.g. 64 for a 24LC256) for an EEPROM.
         self.page_size = config.getint('page_size', 0, minval=0)
         self.period = config.getfloat('period', 1., above=0.)
-        # Axes homed at power-up; the rest are trusted to have held still.
-        self.home_axes = ''.join(
-            a for a in 'xyz' if a in config.get('home_axes', 'xy').lower())
-        if self.home_axes not in ('xy', 'xyz'):
-            raise config.error('nvram_resume: home_axes must be xy or xyz')
         self.margin = config.getfloat('adhesion_margin', 15.)
         self.adhesion = {}
         for item in config.getlist('adhesion', ('PLA:40', 'PETG:55',
@@ -311,12 +233,12 @@ class NVRAMResume:
         self.file = None         # the print the stored record describes
         self.written = None
         self.samples = collections.deque()
-        self.pending = None      # (file, offset) for NVRAM_RESUME_CONTINUE
+        self.pending = None      # (file, offset) for NVRAM_RESUME_PRINT
         self.printer.register_event_handler('klippy:ready', self._ready)
         for name, desc in (
                 ('NVRAM_RESUME_STATUS', 'Show power-loss recovery state'),
                 ('NVRAM_RESUME_CLEAR', 'Forget the power-loss record'),
-                ('NVRAM_RESUME_CONTINUE', 'Continue the recovered print')):
+                ('NVRAM_RESUME_PRINT', 'Continue the recovered print file')):
             self.gcode.register_command(name, getattr(self, 'cmd_' + name),
                                         desc=desc)
 
@@ -343,8 +265,6 @@ class NVRAMResume:
             self.store = None
             return
         self.fan = lookup('fan', None)
-        if self.resume_blocked:
-            logging.warning('nvram_resume: %s', self.resume_blocked)
         # Let the bed thermistor report before deciding.
         self.reactor.register_timer(self._recover,
                                     self.reactor.monotonic() + 2.)
@@ -372,26 +292,20 @@ class NVRAMResume:
             return self.reactor.NEVER
         bed = self.bed.get_status(eventtime)['temperature']
         need = self.adhesion.get(filament, st['bed'] - self.margin)
-        resume = bed >= need and not self.resume_blocked
-        if bed >= need and self.resume_blocked:
-            self.gcode.respond_info('nvram_resume: not resuming: %s'
-                                    % (self.resume_blocked,))
+        resume = bed >= need
+        macro = 'NVRAM_RESUME_' + ('CONTINUE' if resume else 'CANCEL')
+        self.gcode.respond_info(
+            'nvram_resume: %s at byte %d: bed %.1f C, %s needs %.1f C: %s'
+            % (name, off, bed, filament or '?', need, macro))
+        if macro not in self.gcode.ready_gcode_handlers:
+            self.gcode.respond_info('nvram_resume: no [gcode_macro %s];'
+                                    ' record kept' % (macro,))
+            return self.reactor.NEVER
         if resume:
             self.pending = (name, off)
             self.file = name     # the resumed print keeps this record
-        tmpl = self.resume_gcode if resume else self.abort_gcode
-        self.gcode.respond_info(
-            'nvram_resume: %s at byte %d: bed %.1f C, %s needs %.1f C: %s'
-            % (name, off, bed, filament or '?', need,
-               'resuming' if resume else 'aborting'))
-
-        def run(e):
-            ctx = tmpl.create_template_context()
-            ctx['params'] = dict({k.upper(): v for k, v in st.items()},
-                                 FILE=name, FILAMENT=filament, OFFSET=off,
-                                 HOME_AXES=self.home_axes)
-            self.gcode.run_script(tmpl.render(ctx))
-        self.reactor.register_callback(run)
+        line = macro_call(macro, st)
+        self.reactor.register_callback(lambda e: self.gcode.run_script(line))
         return self.reactor.NEVER
 
     # --- while printing
@@ -465,7 +379,7 @@ class NVRAMResume:
             self._clear()
         self.pending = None
 
-    def cmd_NVRAM_RESUME_CONTINUE(self, gcmd):
+    def cmd_NVRAM_RESUME_PRINT(self, gcmd):
         if self.pending is None:
             raise gcmd.error('nvram_resume: nothing to continue')
         fname, off = self.pending
