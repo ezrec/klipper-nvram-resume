@@ -178,7 +178,7 @@ All integers are little-endian, and every record ends in a CRC32 (zlib) of the b
 
 | Bytes | Field |
 |---|---|
-| 4 | magic `PLR5` |
+| 4 | magic `NvR1` |
 | 4 | `start_age` (u32) |
 | 16 | `filament` (ASCII, zero-padded) |
 | 2 | filename length (u16, at most 1024) |

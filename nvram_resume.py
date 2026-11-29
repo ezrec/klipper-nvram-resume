@@ -10,7 +10,7 @@
 #
 # Layout (little-endian, every record ends in a CRC32 of the bytes before):
 #   0x0000  print record, written when a print starts and when it ends:
-#           'PLR5' start_age:u32 filament:16s len:u16 filename[len]
+#           'NvR1' start_age:u32 filament:16s len:u16 filename[len]
 #           An empty filename means "no print". filament is the slicer's
 #           filament_type (e.g. PCTG), the key into the adhesion table.
 #   0x0440  ring of 256 progress records, 64 bytes each, written in turn
@@ -46,7 +46,7 @@ import collections, fcntl, logging, os, re, struct, time, zlib
 
 PRINT_ADDR = 0x0000
 PRINT_HDR = struct.Struct('<4sI16sH')
-MAGIC = b'PLR5'
+MAGIC = b'NvR1'
 MAX_NAME = 1024
 RING_BASE = 0x0440           # after the largest print record, page aligned
 RING_LEN = 256
