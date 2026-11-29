@@ -263,7 +263,7 @@ else:
         assert out.index('G1 Z2.375 F600') \
             < out.index('G1 X3.5 Y3.25 F6000') \
             < out.index('G1 Z0.375 F600'), out
-        assert out[-1] == 'NVRAM_RESUME_PRINT', out
+        assert out[-1] == 'NVRAM_RESUME_FILE', out
         out = render('BED_COLD', printer)
         assert out.index('G1 Z10 F600') < out.index('G28 X Y') \
             < out.index('SET_KINEMATIC_POSITION CLEAR_HOMED=Z'), out

@@ -35,7 +35,7 @@
 # a recorded print is read and the user's NVRAM_RESUME_BED_WARM or
 # NVRAM_RESUME_BED_COLD macro is run (with the recorded state as parameters),
 # depending on whether the bed is still at the filament's adhesion
-# temperature. NVRAM_RESUME_BED_WARM ends with NVRAM_RESUME_PRINT;
+# temperature. NVRAM_RESUME_BED_WARM ends with NVRAM_RESUME_FILE;
 # NVRAM_RESUME_BED_COLD with NVRAM_RESUME_CLEAR. A
 # resume keeps the same print record and just adds progress.
 #
@@ -233,12 +233,12 @@ class NVRAMResume:
         self.file = None         # the print the stored record describes
         self.written = None
         self.samples = collections.deque()
-        self.pending = None      # (file, offset) for NVRAM_RESUME_PRINT
+        self.pending = None      # (file, offset) for NVRAM_RESUME_FILE
         self.printer.register_event_handler('klippy:ready', self._ready)
         for name, desc in (
                 ('NVRAM_RESUME_STATUS', 'Show power-loss recovery state'),
                 ('NVRAM_RESUME_CLEAR', 'Forget the power-loss record'),
-                ('NVRAM_RESUME_PRINT', 'Continue the recovered print file')):
+                ('NVRAM_RESUME_FILE', 'Continue the recovered print file')):
             self.gcode.register_command(name, getattr(self, 'cmd_' + name),
                                         desc=desc)
 
@@ -379,7 +379,7 @@ class NVRAMResume:
             self._clear()
         self.pending = None
 
-    def cmd_NVRAM_RESUME_PRINT(self, gcmd):
+    def cmd_NVRAM_RESUME_FILE(self, gcmd):
         if self.pending is None:
             raise gcmd.error('nvram_resume: nothing to continue')
         fname, off = self.pending
