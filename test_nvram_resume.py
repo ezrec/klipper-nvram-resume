@@ -38,7 +38,7 @@ class FakeMem:
 
 def S(i):
     """A distinct state per i, exact in float32."""
-    return (i % 2, i + .5, i + .25, i * .125, 245., 70., .5, 1.25, .875,
+    return (i % 4, i + .5, i + .25, i * .125, 245., 70., .5, 1.25, .875,
             .03125, 2400., -.0625, i * 1000. + .75)
 
 # --- layout
@@ -65,7 +65,7 @@ assert filament_type(f.name) == 'PCTG'
 assert filament_type('/nonexistent') == ''
 
 def want(name, i, filament='PCTG'):
-    return name, filament, L[i], dict(zip(FIELDS, S(i)))
+    return name, filament, L[i], state(S(i))
 
 # --- every field and a >4 GB offset survive a round trip; the
 #     reserved bytes stay zero; offsets past 40 bits are refused.
@@ -81,6 +81,10 @@ try:
     assert False, 'offset past 40 bits accepted'
 except ValueError:
     pass
+st = state((2,) + S(0)[1:])                  # bit 1 only: G91 with M82
+assert (st['absolute_coordinates'], st['absolute_extrude']) == (0, 1), st
+assert 'flags' not in st and macro_call('M', st).split()[1:3] == \
+    ['ABSOLUTE_COORDINATES=0', 'ABSOLUTE_EXTRUDE=1']
 put_print(m, 3, 'a b.gcode', 'PCTG')
 assert get_print(m) == (3, 'a b.gcode', 'PCTG')
 
@@ -237,7 +241,7 @@ else:
     env = jinja2.Environment('{%', '%}', '{', '}')
 
     def render(macro, printer, **kw):
-        st = dict(zip(FIELDS, S(3)), **kw)
+        st = dict(state(S(3)), **kw)
         line = macro_call('NVRAM_RESUME_' + macro, st)
         name, *args = line.split()
         assert name == 'NVRAM_RESUME_' + macro, line
@@ -267,8 +271,14 @@ else:
         # absolute E (S(3)): back to M82 at the recorded E after the prime
         assert out.index('G1 E1 F1800') < out.index('M82') \
             < out.index('G92 E3000.75') < out.index('NVRAM_RESUME_PRINT'), out
-        out = render('BED_WARM', printer, absolute_e=0)
+        assert out.count('G91') == 1, out    # only the lift's
+        out = render('BED_WARM', printer, absolute_extrude=0)
         assert 'M82' not in out and not any(l.startswith('G92') for l in out)
+        # a relative move was running (G91): back to G91 after the last move
+        out = render('BED_WARM', printer, absolute_coordinates=0)
+        assert out[-3:] == ['G91', 'M117 Power loss: resuming',
+                            'NVRAM_RESUME_PRINT'], out
+        assert out.count('G91') == 2, out   # the lift's own G91 too
         out = render('BED_COLD', printer)
         assert out.index('G1 Z10 F600') < out.index('G28 X Y') \
             < out.index('SET_KINEMATIC_POSITION CLEAR_HOMED=Z'), out

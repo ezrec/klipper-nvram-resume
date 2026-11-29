@@ -15,7 +15,7 @@
 #           filament_type (e.g. PCTG), the key into the adhesion table.
 #   0x0440  ring of 256 progress records, 64 bytes each, written in turn
 #           once a second (wear leveling):
-#           age:u32 offset:u40 absolute_e:u8 (2 reserved bytes) x y z
+#           age:u32 offset:u40 flags:u8 (2 reserved bytes) x y z
 #           extruder bed fan speed flow pa accel z_offset e (f32 each)
 #           crc32. Reserved bytes are written as zero.
 #           age increases by one per record; the highest valid age is the
@@ -50,10 +50,12 @@ MAGIC = b'PLR5'
 MAX_NAME = 1024
 RING_BASE = 0x0440           # after the largest print record, page aligned
 RING_LEN = 256
-# absolute_e (1 if E is absolute, M82 and G90) is a byte; the rest are f32.
-FIELDS = ('absolute_e', 'x', 'y', 'z', 'extruder', 'bed', 'fan', 'speed',
+# flags is a byte (FLAGS: bit 0 G90, bit 1 M82, as in gcode_move's status);
+# the rest are f32.
+FIELDS = ('flags', 'x', 'y', 'z', 'extruder', 'bed', 'fan', 'speed',
           'flow', 'pa', 'accel', 'z_offset', 'e')
 RECORD = struct.Struct('<I5sB2x%df' % (len(FIELDS) - 1))
+FLAGS = ('absolute_coordinates', 'absolute_extrude')
 MAX_OFFSET = 1 << 40         # 1 TB of G-code
 REC_SIZE = RECORD.size + 4   # 64: one 24LC256 page
 MEM_SIZE = 32768
@@ -176,7 +178,7 @@ class Store:
             if age < start:
                 break
             if valid_offset(path_of(name), off):
-                return name, filament, off, dict(zip(FIELDS, vals))
+                return name, filament, off, state(vals)
         return 'no valid progress for %s (since age %d)' % (name, start)
 
 
@@ -208,9 +210,17 @@ def filament_type(path):
     return m.group(1).strip().upper() if m else ''
 
 
+def state(vals):
+    """A record's values as a dict, with flags split into FLAGS (0/1)."""
+    st = dict(zip(FIELDS, vals))
+    flags = st.pop('flags')
+    st.update((k, flags >> i & 1) for i, k in enumerate(FLAGS))
+    return st
+
+
 def macro_call(name, st):
     """The G-code line that hands the recorded state to a user macro."""
-    return name + ''.join(' %s=%.7g' % (k.upper(), st[k]) for k in FIELDS)
+    return name + ''.join(' %s=%.7g' % (k.upper(), st[k]) for k in sorted(st))
 
 
 class NVRAMResume:
@@ -319,8 +329,8 @@ class NVRAMResume:
         ex = self.extruder.get_status(eventtime)
         p = gm['gcode_position']
         fan = self.fan.get_status(eventtime)['speed'] if self.fan else 0.
-        absolute_e = gm['absolute_coordinates'] and gm['absolute_extrude']
-        return (int(absolute_e), p.x, p.y, p.z, ex['target'],
+        flags = sum(bool(gm[k]) << i for i, k in enumerate(FLAGS))
+        return (flags, p.x, p.y, p.z, ex['target'],
                 self.bed.get_status(eventtime)['target'], fan,
                 gm['speed_factor'], gm['extrude_factor'],
                 ex['pressure_advance'], self.toolhead.max_accel,

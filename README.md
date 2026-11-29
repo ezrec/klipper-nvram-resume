@@ -19,7 +19,7 @@ When Klipper comes up with a print still recorded (after a power cut, a Klipper 
   1. Heats the bed, then the hotend.
   2. Trusts the recorded Z (`SET_KINEMATIC_POSITION`), lifts 2 mm and homes X and Y only.
   3. Restores fan, speed and flow factors, pressure advance and acceleration.
-  4. Comes back down to 2 mm above the recorded Z, moves to the recorded X/Y, lowers to Z, restores absolute extrusion and the E position if the print used them (`M82`, `G92 E`), and continues the file from the saved offset (`NVRAM_RESUME_PRINT`).
+  4. Comes back down to 2 mm above the recorded Z, moves to the recorded X/Y, lowers to Z, restores absolute extrusion and the E position (`M82`, `G92 E`) and relative moves (`G91`) if the print was using them, and continues the file from the saved offset (`NVRAM_RESUME_PRINT`).
 - **Bed too cold** (the part has probably let go), it runs your `NVRAM_RESUME_BED_COLD` macro. The example macro:
   1. Heats the nozzle to free it from the plastic.
   2. Lifts 10 mm and homes X and Y (Z is never homed into the print).
@@ -121,7 +121,8 @@ At power-up the module runs `NVRAM_RESUME_BED_WARM` or `NVRAM_RESUME_BED_COLD` w
 | `ACCEL` | max acceleration |
 | `Z_OFFSET` | `SET_GCODE_OFFSET` Z; the toolhead's real Z is `Z + Z_OFFSET` |
 | `E` | G-code E position |
-| `ABSOLUTE_E` | 1 if the print used absolute extrusion (`M82`), else 0 |
+| `ABSOLUTE_COORDINATES` | 1 for absolute moves (`G90`), 0 for relative (`G91`) |
+| `ABSOLUTE_EXTRUDE` | 1 for absolute extrusion (`M82`), 0 for relative (`M83`) |
 
 Parameters arrive as strings, as with any macro: use `params.Z|float` for arithmetic. `NVRAM_RESUME_BED_WARM` must end with `NVRAM_RESUME_PRINT`, which continues the file at the recorded offset. `NVRAM_RESUME_BED_COLD` should call `NVRAM_RESUME_CLEAR`; otherwise it runs again at the next start.
 
@@ -190,7 +191,7 @@ All integers are little-endian, and every record ends in a CRC32 (zlib) of the b
 |---|---|
 | 0 | `age` (u32), increasing by one per record |
 | 4 | file offset (u40), the start of the first line whose moves hadn't finished executing |
-| 9 | `absolute_e` (u8): 1 if extrusion was absolute (`M82` and `G90`), else 0 |
+| 9 | flags (u8): bit 0 absolute moves (`G90`), bit 1 absolute extrusion (`M82`); other bits zero |
 | 10 | reserved (2 bytes) |
 | 12 | `x y z extruder bed fan speed flow pa accel z_offset e` (12 × f32) |
 | 60 | CRC32 |
