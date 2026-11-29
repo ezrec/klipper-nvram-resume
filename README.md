@@ -15,12 +15,12 @@ Most Klipper power-loss scripts save progress to a file on the host's SD card, t
 
 When Klipper comes up with a print still recorded (after a power cut, a Klipper restart or a crash alike; to stop a print, cancel it), the module compares the bed's *current* temperature with an adhesion threshold for the print's filament:
 
-- **Bed still warm enough** (a short outage), it runs your `NVRAM_RESUME_CONTINUE` macro. The example macro:
+- **Bed still warm enough** (a short outage), it runs your `NVRAM_RESUME_BED_WARM` macro. The example macro:
   1. Heats the bed, then the hotend.
   2. Trusts the recorded Z (`SET_KINEMATIC_POSITION`), lifts 2 mm and homes X and Y only.
   3. Restores fan, speed and flow factors, pressure advance and acceleration.
   4. Comes back down to 2 mm above the recorded Z, moves to the recorded X/Y, lowers to Z, and continues the file from the saved offset (`NVRAM_RESUME_PRINT`).
-- **Bed too cold** (the part has probably let go), it runs your `NVRAM_RESUME_CANCEL` macro. The example macro:
+- **Bed too cold** (the part has probably let go), it runs your `NVRAM_RESUME_BED_COLD` macro. The example macro:
   1. Heats the nozzle to free it from the plastic.
   2. Lifts 10 mm and homes X and Y (Z is never homed into the print).
   3. Turns the heaters off and forgets the print (`NVRAM_RESUME_CLEAR`).
@@ -109,7 +109,7 @@ Without the memory chip the module logs `nvram_resume: no memory at i2c-1 0x50 .
 
 ## Macros
 
-At power-up the module runs `NVRAM_RESUME_CONTINUE` or `NVRAM_RESUME_CANCEL` with these parameters, all numbers:
+At power-up the module runs `NVRAM_RESUME_BED_WARM` or `NVRAM_RESUME_BED_COLD` with these parameters, all numbers:
 
 | Parameter | Value |
 |---|---|
@@ -121,12 +121,12 @@ At power-up the module runs `NVRAM_RESUME_CONTINUE` or `NVRAM_RESUME_CANCEL` wit
 | `ACCEL` | max acceleration |
 | `Z_OFFSET` | `SET_GCODE_OFFSET` Z; the toolhead's real Z is `Z + Z_OFFSET` |
 
-Parameters arrive as strings, as with any macro: use `params.Z|float` for arithmetic. `NVRAM_RESUME_CONTINUE` must end with `NVRAM_RESUME_PRINT`, which continues the file at the recorded offset. `NVRAM_RESUME_CANCEL` should call `NVRAM_RESUME_CLEAR`; otherwise it runs again at the next start.
+Parameters arrive as strings, as with any macro: use `params.Z|float` for arithmetic. `NVRAM_RESUME_BED_WARM` must end with `NVRAM_RESUME_PRINT`, which continues the file at the recorded offset. `NVRAM_RESUME_BED_COLD` should call `NVRAM_RESUME_CLEAR`; otherwise it runs again at the next start.
 
 [`nvram_resume_macros.cfg`](nvram_resume_macros.cfg) is the example to start from. It suits printers whose Z axis holds still unpowered; for other kinematics see [Kinematics](#kinematics). Typical changes are a fixed parking spot, a purge before continuing, or switching off a relay-controlled bed:
 
 ```ini
-[gcode_macro NVRAM_RESUME_CANCEL]
+[gcode_macro NVRAM_RESUME_BED_COLD]
 gcode:
     {% set z = params.Z|float + params.Z_OFFSET|float %}
     M109 S{params.EXTRUDER}
@@ -147,7 +147,7 @@ gcode:
 Commands:
 - `NVRAM_RESUME_STATUS` shows the stored print record and its newest progress records.
 - `NVRAM_RESUME_CLEAR` forgets the recorded print.
-- `NVRAM_RESUME_PRINT` continues the recovered file from the recorded offset; `NVRAM_RESUME_CONTINUE` ends with it.
+- `NVRAM_RESUME_PRINT` continues the recovered file from the recorded offset; `NVRAM_RESUME_BED_WARM` ends with it.
 
 ## Requirements and limits
 

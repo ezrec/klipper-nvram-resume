@@ -32,11 +32,11 @@
 #
 # At klippy:ready (after a power cut, a Klipper restart or a crash alike; a
 # human who restarts Klipper mid-print can cancel it), the newest record of
-# a recorded print is read and the user's NVRAM_RESUME_CONTINUE or
-# NVRAM_RESUME_CANCEL macro is run (with the recorded state as parameters),
+# a recorded print is read and the user's NVRAM_RESUME_BED_WARM or
+# NVRAM_RESUME_BED_COLD macro is run (with the recorded state as parameters),
 # depending on whether the bed is still at the filament's adhesion
-# temperature. NVRAM_RESUME_CONTINUE ends with NVRAM_RESUME_PRINT;
-# NVRAM_RESUME_CANCEL with NVRAM_RESUME_CLEAR. A
+# temperature. NVRAM_RESUME_BED_WARM ends with NVRAM_RESUME_PRINT;
+# NVRAM_RESUME_BED_COLD with NVRAM_RESUME_CLEAR. A
 # resume keeps the same print record and just adds progress.
 #
 # Install: see README.md (install.sh links this file into klippy/extras/).
@@ -293,7 +293,7 @@ class NVRAMResume:
         bed = self.bed.get_status(eventtime)['temperature']
         need = self.adhesion.get(filament, st['bed'] - self.margin)
         resume = bed >= need
-        macro = 'NVRAM_RESUME_' + ('CONTINUE' if resume else 'CANCEL')
+        macro = 'NVRAM_RESUME_' + ('BED_WARM' if resume else 'BED_COLD')
         self.gcode.respond_info(
             'nvram_resume: %s at byte %d: bed %.1f C, %s needs %.1f C: %s'
             % (name, off, bed, filament or '?', need, macro))

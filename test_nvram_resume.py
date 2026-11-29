@@ -251,7 +251,7 @@ else:
                      'bed_mesh': {'profiles': {'default': {}}}},
                     {'toolhead': toolhead}):
         # trusted Z (S(3): Z=0.375, Z_OFFSET=-0.0625)
-        out = render('CONTINUE', printer)
+        out = render('BED_WARM', printer)
         assert out.index('SET_KINEMATIC_POSITION Z=0.3125 SET_HOMED=Z') \
             < out.index('G1 Z2 F600') < out.index('G28 X Y'), out
         assert ('BED_MESH_PROFILE LOAD=default' in out) \
@@ -264,13 +264,13 @@ else:
             < out.index('G1 X3.5 Y3.25 F6000') \
             < out.index('G1 Z0.375 F600'), out
         assert out[-1] == 'NVRAM_RESUME_PRINT', out
-        out = render('CANCEL', printer)
+        out = render('BED_COLD', printer)
         assert out.index('G1 Z10 F600') < out.index('G28 X Y') \
             < out.index('SET_KINEMATIC_POSITION CLEAR_HOMED=Z'), out
         assert 'NVRAM_RESUME_CLEAR' in out, out
-    out = render('CANCEL', {'toolhead': toolhead}, z=295.)
+    out = render('BED_COLD', {'toolhead': toolhead}, z=295.)
     assert 'G1 Z5.0625 F600' in out, out
-    out = render('CONTINUE', {'toolhead': toolhead}, z=299.)
+    out = render('BED_WARM', {'toolhead': toolhead}, z=299.)
     assert 'G1 Z300.0625 F600' in out, out      # axis max minus Z_OFFSET
 
 os.unlink(f.name)
