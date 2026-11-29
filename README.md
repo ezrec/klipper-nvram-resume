@@ -19,7 +19,7 @@ When Klipper comes up with a print still recorded (after a power cut, a Klipper 
   1. Heats the bed, then the hotend.
   2. Trusts the recorded Z (`SET_KINEMATIC_POSITION`), lifts 2 mm and homes X and Y only.
   3. Restores fan, speed and flow factors, pressure advance and acceleration.
-  4. Comes back down to 2 mm above the recorded Z, moves to the recorded X/Y, lowers to Z, and continues the file from the saved offset (`NVRAM_RESUME_FILE`).
+  4. Comes back down to 2 mm above the recorded Z, moves to the recorded X/Y, lowers to Z, and continues the file from the saved offset (`NVRAM_RESUME_PRINT`).
 - **Bed too cold** (the part has probably let go), it runs your `NVRAM_RESUME_BED_COLD` macro. The example macro:
   1. Heats the nozzle to free it from the plastic.
   2. Lifts 10 mm and homes X and Y (Z is never homed into the print).
@@ -121,7 +121,7 @@ At power-up the module runs `NVRAM_RESUME_BED_WARM` or `NVRAM_RESUME_BED_COLD` w
 | `ACCEL` | max acceleration |
 | `Z_OFFSET` | `SET_GCODE_OFFSET` Z; the toolhead's real Z is `Z + Z_OFFSET` |
 
-Parameters arrive as strings, as with any macro: use `params.Z|float` for arithmetic. `NVRAM_RESUME_BED_WARM` must end with `NVRAM_RESUME_FILE`, which continues the file at the recorded offset. `NVRAM_RESUME_BED_COLD` should call `NVRAM_RESUME_CLEAR`; otherwise it runs again at the next start.
+Parameters arrive as strings, as with any macro: use `params.Z|float` for arithmetic. `NVRAM_RESUME_BED_WARM` must end with `NVRAM_RESUME_PRINT`, which continues the file at the recorded offset. `NVRAM_RESUME_BED_COLD` should call `NVRAM_RESUME_CLEAR`; otherwise it runs again at the next start.
 
 [`nvram_resume_macros.cfg`](nvram_resume_macros.cfg) is the example to start from. It suits printers whose Z axis holds still unpowered; for other kinematics see [Kinematics](#kinematics). Typical changes are a fixed parking spot, a purge before continuing, or switching off a relay-controlled bed:
 
@@ -147,7 +147,7 @@ gcode:
 Commands:
 - `NVRAM_RESUME_STATUS` shows the stored print record and its newest progress records.
 - `NVRAM_RESUME_CLEAR` forgets the recorded print.
-- `NVRAM_RESUME_FILE` continues the recovered file from the recorded offset; `NVRAM_RESUME_BED_WARM` ends with it.
+- `NVRAM_RESUME_PRINT` continues the recovered file from the recorded offset; `NVRAM_RESUME_BED_WARM` ends with it.
 
 ## Requirements and limits
 
