@@ -36,7 +36,9 @@
 # NVRAM_RESUME_BED_COLD macro is run (with the recorded state as parameters),
 # depending on whether the bed is still at the filament's adhesion
 # temperature. NVRAM_RESUME_BED_WARM ends with NVRAM_RESUME_PRINT;
-# NVRAM_RESUME_BED_COLD with NVRAM_RESUME_CLEAR. A
+# NVRAM_RESUME_BED_COLD with NVRAM_RESUME_CLEAR; the module warns if a
+# macro calls neither. NVRAM_RESUME_PRINT works from the stored record at
+# any time (never homing), so a print can also be rescued by hand. A
 # resume keeps the same print record and just adds progress.
 #
 # Install: see README.md (install.sh links this file into klippy/extras/).
@@ -244,7 +246,7 @@ class NVRAMResume:
         self.file = None         # the print the stored record describes
         self.written = None
         self.samples = collections.deque()
-        self.pending = None      # (file, offset) for NVRAM_RESUME_PRINT
+        self.acted = False       # PRINT or CLEAR has run since startup
         self.printer.register_event_handler('klippy:ready', self._ready)
         for name, desc in (
                 ('NVRAM_RESUME_STATUS', 'Show power-loss recovery state'),
@@ -312,11 +314,21 @@ class NVRAMResume:
             self.gcode.respond_info('nvram_resume: no [gcode_macro %s];'
                                     ' record kept' % (macro,))
             return self.reactor.NEVER
-        if resume:
-            self.pending = (name, off)
-            self.file = name     # the resumed print keeps this record
         line = macro_call(macro, st)
-        self.reactor.register_callback(lambda e: self.gcode.run_script(line))
+
+        def run(e):
+            try:
+                self.gcode.run_script(line)
+            except Exception:
+                pass             # gcode has already reported it
+            if not self.acted:
+                self.gcode.respond_info(
+                    'nvram_resume: %s finished without NVRAM_RESUME_PRINT or'
+                    ' NVRAM_RESUME_CLEAR; the record is kept and recovery'
+                    ' runs again at the next Klipper start. Run'
+                    ' NVRAM_RESUME_PRINT to continue the print, or'
+                    ' NVRAM_RESUME_CLEAR to forget it.' % (macro,))
+        self.reactor.register_callback(run)
         return self.reactor.NEVER
 
     # --- while printing
@@ -389,15 +401,38 @@ class NVRAMResume:
     def cmd_NVRAM_RESUME_CLEAR(self, gcmd):
         if self.store is not None:
             self._clear()
-        self.pending = None
+        self.acted = True
 
     def cmd_NVRAM_RESUME_PRINT(self, gcmd):
-        if self.pending is None:
-            raise gcmd.error('nvram_resume: nothing to continue')
-        fname, off = self.pending
-        self.pending = None
+        # Works from the stored record at any time, so a print can also be
+        # rescued by hand: tape the part down, reheat, home, then run this.
+        if self.store is None:
+            raise gcmd.error('nvram_resume: disabled (see klippy.log)')
+        if self.print_stats.state in ('printing', 'paused'):
+            raise gcmd.error('nvram_resume: a print is already running')
+        rec = self.store.resolve(self._path)
+        if isinstance(rec, str):
+            raise gcmd.error('nvram_resume: nothing to continue: ' + rec)
+        name, filament, off, st = rec
+        eventtime = self.reactor.monotonic()
+        homed = self.toolhead.get_status(eventtime)['homed_axes']
+        missing = [a.upper() for a in 'xyz' if a not in homed]
+        if missing:
+            raise gcmd.error(
+                'nvram_resume: not continuing %s: %s not homed.'
+                ' NVRAM_RESUME_PRINT never homes, since homing Z could drive'
+                ' the nozzle into the print. Home X and Y (G28 X Y), and set'
+                ' Z from the record (SET_KINEMATIC_POSITION Z=%.3f'
+                ' SET_HOMED=Z) or home it if that is safe on this printer.'
+                ' Restore temperatures and the rest (NVRAM_RESUME_STATUS shows'
+                ' the record), then run NVRAM_RESUME_PRINT again.'
+                % (name, ' '.join(missing), st['z'] + st['z_offset']))
+        self.file = name         # the resumed print keeps this record
+        gcmd.respond_info('nvram_resume: continuing %s from byte %d'
+                          % (name, off))
         self.gcode.run_script_from_command(
-            'M23 %s\nM26 S%d\nM24' % (fname, off))
+            'M23 %s\nM26 S%d\nM24' % (name, off))
+        self.acted = True
 
 
 def load_config(config):

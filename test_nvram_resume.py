@@ -288,5 +288,79 @@ else:
     out = render('BED_WARM', {'toolhead': toolhead}, z=299.)
     assert 'G1 Z300.0625 F600' in out, out      # axis max minus Z_OFFSET
 
+# 11. NVRAM_RESUME_PRINT works from the stored record (also after BED_COLD
+#     or a restart), never homes, and refuses while a print runs; a
+#     recovery macro that ends without PRINT or CLEAR gets a warning.
+class Obj:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+class GCmdError(Exception):
+    pass
+
+def klipper(state='standby', homed='xyz', bed=60., macro_does=''):
+    nv = NVRAMResume.__new__(NVRAMResume)
+    out = Obj(info=[], scripts=[])
+    nv.store = Store(FakeMem())
+    nv.store.begin(os.path.basename(f.name), 'PCTG')
+    nv.store.progress(L[3], S(3))
+    nv.file, nv.acted, nv.margin, nv.adhesion = None, False, 15., {'PCTG': 55.}
+    nv.sdcard = Obj(sdcard_dirname=os.path.dirname(f.name))
+    nv.print_stats = Obj(state=state)
+    nv.toolhead = Obj(get_status=lambda e: {'homed_axes': homed})
+    nv.bed = Obj(get_status=lambda e: {'temperature': bed})
+    nv.reactor = Obj(monotonic=lambda: 0., NEVER=None,
+                     register_callback=lambda cb: cb(0.))
+
+    def run_script(line):
+        out.scripts.append(line)
+        if macro_does == 'error':
+            raise GCmdError('heater fault')
+        if macro_does:
+            getattr(nv, 'cmd_NVRAM_RESUME_' + macro_does)(gcmd)
+    nv.gcode = Obj(respond_info=out.info.append, run_script=run_script,
+                   run_script_from_command=out.scripts.append,
+                   ready_gcode_handlers={'NVRAM_RESUME_BED_WARM': 0,
+                                         'NVRAM_RESUME_BED_COLD': 0})
+    gcmd = Obj(error=GCmdError, respond_info=out.info.append)
+    return nv, gcmd, out
+
+base = os.path.basename(f.name)
+nv, gcmd, out = klipper()
+nv.cmd_NVRAM_RESUME_PRINT(gcmd)
+assert out.scripts == ['M23 %s\nM26 S%d\nM24' % (base, L[3])], out.scripts
+assert nv.acted and nv.file == base
+for kw, msg in (({'homed': 'xy'}, 'Z not homed'),
+                ({'homed': ''}, 'X Y Z not homed'),
+                ({'state': 'printing'}, 'already running')):
+    nv, gcmd, out = klipper(**kw)
+    try:
+        nv.cmd_NVRAM_RESUME_PRINT(gcmd)
+        assert False, kw
+    except GCmdError as e:
+        assert msg in str(e), e
+        if 'homed' in msg:   # the recorded real Z, for SET_KINEMATIC_POSITION
+            assert 'SET_KINEMATIC_POSITION Z=0.312' in str(e), e
+    assert not out.scripts and not nv.acted and nv.file is None
+nv, gcmd, out = klipper()
+nv.store.clear()
+try:
+    nv.cmd_NVRAM_RESUME_PRINT(gcmd)
+    assert False
+except GCmdError as e:
+    assert 'no print recorded' in str(e), e
+
+warned = lambda out: any('finished without' in l for l in out.info)
+for bed, does, warn in ((60., 'PRINT', False), (60., '', True),
+                        (60., 'error', True), (20., 'CLEAR', False),
+                        (20., '', True)):
+    nv, gcmd, out = klipper(bed=bed, macro_does=does)
+    nv._recover(0.)
+    want_macro = 'NVRAM_RESUME_BED_' + ('WARM' if bed > 55 else 'COLD')
+    assert out.scripts[0].startswith(want_macro + ' '), out.scripts
+    assert warned(out) == warn, (bed, does, out.info)
+    assert (nv.store.resolve(lambda n: f.name) == 'no print recorded') \
+        == (does == 'CLEAR')
+
 os.unlink(f.name)
 print('nvram_resume self-check ok')

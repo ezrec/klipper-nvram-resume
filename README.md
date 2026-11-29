@@ -124,7 +124,7 @@ At power-up the module runs `NVRAM_RESUME_BED_WARM` or `NVRAM_RESUME_BED_COLD` w
 | `ABSOLUTE_COORDINATES` | 1 for absolute moves (`G90`), 0 for relative (`G91`) |
 | `ABSOLUTE_EXTRUDE` | 1 for absolute extrusion (`M82`), 0 for relative (`M83`) |
 
-Parameters arrive as strings, as with any macro: use `params.Z|float` for arithmetic. `NVRAM_RESUME_BED_WARM` must end with `NVRAM_RESUME_PRINT`, which continues the file at the recorded offset. `NVRAM_RESUME_BED_COLD` should call `NVRAM_RESUME_CLEAR`; otherwise it runs again at the next start.
+Parameters arrive as strings, as with any macro: use `params.Z|float` for arithmetic. `NVRAM_RESUME_BED_WARM` must end with `NVRAM_RESUME_PRINT`, which continues the file at the recorded offset. `NVRAM_RESUME_BED_COLD` should call `NVRAM_RESUME_CLEAR`. Neither is called for you, so a macro can decide not to, for instance clearing from `BED_WARM` when a check fails, or skipping the clear to [rescue a print by hand](#rescuing-a-print-by-hand). If a recovery macro finishes (or fails) without calling either one, the module says so on the console: the record is kept and recovery runs again at the next Klipper start.
 
 [`nvram_resume_macros.cfg`](nvram_resume_macros.cfg) is the example to start from. It suits printers whose Z axis holds still unpowered; for other kinematics see [Kinematics](#kinematics). Typical changes are a fixed parking spot, a purge before continuing, or switching off a relay-controlled bed:
 
@@ -150,7 +150,16 @@ gcode:
 Commands:
 - `NVRAM_RESUME_STATUS` shows the stored print record and its newest progress records.
 - `NVRAM_RESUME_CLEAR` forgets the recorded print.
-- `NVRAM_RESUME_PRINT` continues the recovered file from the recorded offset; `NVRAM_RESUME_BED_WARM` ends with it.
+- `NVRAM_RESUME_PRINT` continues the recorded print from the recorded offset; `NVRAM_RESUME_BED_WARM` ends with it. It works from the stored record whenever no print is running, so also after `BED_COLD` or a restart. It never homes: with any axis unhomed it refuses and explains how to home safely, including the `SET_KINEMATIC_POSITION` for the recorded Z.
+
+### Rescuing a print by hand
+
+If the part has let go but can be fixed (taped or glued back down), keep the record and continue it yourself:
+
+1. Have `NVRAM_RESUME_BED_COLD` leave the record alone: don't call `NVRAM_RESUME_CLEAR` from it, or call it only under some condition. The module then warns that the record is kept, which here is what you want.
+2. Fix the part, heat the bed and the nozzle, and restore the fan, flow and pressure advance as you want them. `NVRAM_RESUME_STATUS` shows the recorded values.
+3. Home X and Y, and set Z from the record (`SET_KINEMATIC_POSITION Z=<z + z_offset> SET_HOMED=Z`), or home Z if that's safe on your printer. If the cancel macro cleared Z homing, set it again.
+4. Run `NVRAM_RESUME_PRINT`.
 
 ## Requirements and limits
 
@@ -204,7 +213,7 @@ The newest record is the valid one with the highest `age`, and the next write go
 python3 test_nvram_resume.py
 ```
 
-The test cuts power after every possible byte of each write sequence: a progress record (with the ring empty and wrapped), starting a new print over a cleared or a leftover record, clearing, resuming, and 32-byte EEPROM page splits. In each case it checks that a rebooted reader sees exactly the state before the write or the state after it, never a mix. It also flips every byte of a record and renders the example macros from the parameters the module passes.
+The test cuts power after every possible byte of each write sequence: a progress record (with the ring empty and wrapped), starting a new print over a cleared or a leftover record, clearing, resuming, and 32-byte EEPROM page splits. In each case it checks that a rebooted reader sees exactly the state before the write or the state after it, never a mix. It also flips every byte of a record and renders the example macros from the parameters the module passes, and runs `NVRAM_RESUME_PRINT` and the recovery start-up against fake Klipper objects (homing refusal, a running print, the missing-call warning).
 
 Hardware checklist for a new printer:
 1. Z hold (unless your macros home Z): move to a known height, cut mains for 30 s, and check the height with a feeler gauge.
