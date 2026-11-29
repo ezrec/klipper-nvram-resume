@@ -10,13 +10,13 @@
 #
 # Layout (little-endian, every record ends in a CRC32 of the bytes before):
 #   0x0000  print record, written when a print starts and when it ends:
-#           'PLR4' start_age:u32 filament:16s len:u16 filename[len]
+#           'PLR5' start_age:u32 filament:16s len:u16 filename[len]
 #           An empty filename means "no print". filament is the slicer's
 #           filament_type (e.g. PCTG), the key into the adhesion table.
 #   0x0440  ring of 256 progress records, 64 bytes each, written in turn
 #           once a second (wear leveling):
-#           age:u32 offset:u40 (3 reserved bytes) x y z extruder bed fan
-#           speed flow pa accel z_offset (f32 each) (4 reserved bytes)
+#           age:u32 offset:u40 absolute_e:u8 (2 reserved bytes) x y z
+#           extruder bed fan speed flow pa accel z_offset e (f32 each)
 #           crc32. Reserved bytes are written as zero.
 #           age increases by one per record; the highest valid age is the
 #           newest, and the next record goes in the slot after it. Records
@@ -46,13 +46,14 @@ import collections, fcntl, logging, os, re, struct, time, zlib
 
 PRINT_ADDR = 0x0000
 PRINT_HDR = struct.Struct('<4sI16sH')
-MAGIC = b'PLR4'
+MAGIC = b'PLR5'
 MAX_NAME = 1024
 RING_BASE = 0x0440           # after the largest print record, page aligned
 RING_LEN = 256
-FIELDS = ('x', 'y', 'z', 'extruder', 'bed', 'fan', 'speed', 'flow', 'pa',
-          'accel', 'z_offset')
-RECORD = struct.Struct('<I5s3x%df4x' % len(FIELDS))
+# absolute_e (1 if E is absolute, M82 and G90) is a byte; the rest are f32.
+FIELDS = ('absolute_e', 'x', 'y', 'z', 'extruder', 'bed', 'fan', 'speed',
+          'flow', 'pa', 'accel', 'z_offset', 'e')
+RECORD = struct.Struct('<I5sB2x%df' % (len(FIELDS) - 1))
 MAX_OFFSET = 1 << 40         # 1 TB of G-code
 REC_SIZE = RECORD.size + 4   # 64: one 24LC256 page
 MEM_SIZE = 32768
@@ -318,11 +319,12 @@ class NVRAMResume:
         ex = self.extruder.get_status(eventtime)
         p = gm['gcode_position']
         fan = self.fan.get_status(eventtime)['speed'] if self.fan else 0.
-        return (p.x, p.y, p.z, ex['target'],
+        absolute_e = gm['absolute_coordinates'] and gm['absolute_extrude']
+        return (int(absolute_e), p.x, p.y, p.z, ex['target'],
                 self.bed.get_status(eventtime)['target'], fan,
                 gm['speed_factor'], gm['extrude_factor'],
                 ex['pressure_advance'], self.toolhead.max_accel,
-                gm['homing_origin'].z)
+                gm['homing_origin'].z, p.e)
 
     def _tick(self, eventtime):
         if self.printer.is_shutdown():

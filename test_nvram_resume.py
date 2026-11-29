@@ -38,8 +38,8 @@ class FakeMem:
 
 def S(i):
     """A distinct state per i, exact in float32."""
-    return (i + .5, i + .25, i * .125, 245., 70., .5, 1.25, .875,
-            .03125, 2400., -.0625)
+    return (i % 2, i + .5, i + .25, i * .125, 245., 70., .5, 1.25, .875,
+            .03125, 2400., -.0625, i * 1000. + .75)
 
 # --- layout
 assert list(chunks(60, b'x' * 10, 64)) == [(60, b'xxxx'), (64, b'x' * 6)]
@@ -75,7 +75,7 @@ assert read_ring(m) == [(7, 5 * 2 ** 30 + 3, 5, S(9))]
 put_record(m, 6, 8, MAX_OFFSET - 1, S(9))
 assert read_ring(m)[0][:2] == (8, MAX_OFFSET - 1)
 rec = m.b[RING_BASE + 6 * REC_SIZE:RING_BASE + 7 * REC_SIZE]
-assert rec[9:12] == b'\0' * 3 and rec[56:60] == b'\0' * 4
+assert rec[9] == 1 and rec[10:12] == b'\0' * 2
 try:
     put_record(m, 6, 9, MAX_OFFSET, S(9))
     assert False, 'offset past 40 bits accepted'
@@ -264,6 +264,11 @@ else:
             < out.index('G1 X3.5 Y3.25 F6000') \
             < out.index('G1 Z0.375 F600'), out
         assert out[-1] == 'NVRAM_RESUME_PRINT', out
+        # absolute E (S(3)): back to M82 at the recorded E after the prime
+        assert out.index('G1 E1 F1800') < out.index('M82') \
+            < out.index('G92 E3000.75') < out.index('NVRAM_RESUME_PRINT'), out
+        out = render('BED_WARM', printer, absolute_e=0)
+        assert 'M82' not in out and not any(l.startswith('G92') for l in out)
         out = render('BED_COLD', printer)
         assert out.index('G1 Z10 F600') < out.index('G28 X Y') \
             < out.index('SET_KINEMATIC_POSITION CLEAR_HOMED=Z'), out

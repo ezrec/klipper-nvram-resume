@@ -19,7 +19,7 @@ When Klipper comes up with a print still recorded (after a power cut, a Klipper 
   1. Heats the bed, then the hotend.
   2. Trusts the recorded Z (`SET_KINEMATIC_POSITION`), lifts 2 mm and homes X and Y only.
   3. Restores fan, speed and flow factors, pressure advance and acceleration.
-  4. Comes back down to 2 mm above the recorded Z, moves to the recorded X/Y, lowers to Z, and continues the file from the saved offset (`NVRAM_RESUME_PRINT`).
+  4. Comes back down to 2 mm above the recorded Z, moves to the recorded X/Y, lowers to Z, restores absolute extrusion and the E position if the print used them (`M82`, `G92 E`), and continues the file from the saved offset (`NVRAM_RESUME_PRINT`).
 - **Bed too cold** (the part has probably let go), it runs your `NVRAM_RESUME_BED_COLD` macro. The example macro:
   1. Heats the nozzle to free it from the plastic.
   2. Lifts 10 mm and homes X and Y (Z is never homed into the print).
@@ -120,6 +120,8 @@ At power-up the module runs `NVRAM_RESUME_BED_WARM` or `NVRAM_RESUME_BED_COLD` w
 | `PA` | pressure advance |
 | `ACCEL` | max acceleration |
 | `Z_OFFSET` | `SET_GCODE_OFFSET` Z; the toolhead's real Z is `Z + Z_OFFSET` |
+| `E` | G-code E position |
+| `ABSOLUTE_E` | 1 if the print used absolute extrusion (`M82`), else 0 |
 
 Parameters arrive as strings, as with any macro: use `params.Z|float` for arithmetic. `NVRAM_RESUME_BED_WARM` must end with `NVRAM_RESUME_PRINT`, which continues the file at the recorded offset. `NVRAM_RESUME_BED_COLD` should call `NVRAM_RESUME_CLEAR`; otherwise it runs again at the next start.
 
@@ -152,7 +154,6 @@ Commands:
 ## Requirements and limits
 
 - **No Z hop in the slicer.** Z must only change at layer changes, so the recorded Z is where the nozzle physically was. No vase mode.
-- **Relative extrusion (`M83`).** The E position isn't recorded.
 - **With the example macros, the Z axis must hold its position unpowered** (typical for lead screws). The steppers snapping to a full step on power loss is well under a layer height on common lead screws.
 - **One extruder and a `[heater_bed]`.**
 - **Excluded objects** (`EXCLUDE_OBJECT`) aren't restored.
@@ -176,7 +177,7 @@ All integers are little-endian, and every record ends in a CRC32 (zlib) of the b
 
 | Bytes | Field |
 |---|---|
-| 4 | magic `PLR4` |
+| 4 | magic `PLR5` |
 | 4 | `start_age` (u32) |
 | 16 | `filament` (ASCII, zero-padded) |
 | 2 | filename length (u16, at most 1024) |
@@ -189,9 +190,9 @@ All integers are little-endian, and every record ends in a CRC32 (zlib) of the b
 |---|---|
 | 0 | `age` (u32), increasing by one per record |
 | 4 | file offset (u40), the start of the first line whose moves hadn't finished executing |
-| 9 | reserved (3 bytes) |
-| 12 | `x y z extruder bed fan speed flow pa accel z_offset` (11 × f32) |
-| 56 | reserved (4 bytes) |
+| 9 | `absolute_e` (u8): 1 if extrusion was absolute (`M82` and `G90`), else 0 |
+| 10 | reserved (2 bytes) |
+| 12 | `x y z extruder bed fan speed flow pa accel z_offset e` (12 × f32) |
 | 60 | CRC32 |
 
 The newest record is the valid one with the highest `age`, and the next write goes into the slot after it. Records with `age >= start_age` belong to the recorded print, and one is used only if its offset lands on a line start in the file. Each write commits on its last CRC byte, so a power cut leaves the state either as it was before the write or as it is after it.
