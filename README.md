@@ -57,7 +57,7 @@ Make sure `i2c-dev` loads at boot (`echo i2c-dev | sudo tee /etc/modules-load.d/
 
 ```sh
 cd ~
-git clone <this repo> klipper-nvram-resume
+git clone https://github.com/ezrec/klipper-nvram-resume.git
 ~/klipper-nvram-resume/install.sh      # symlinks nvram_resume.py into ~/klipper/klippy/extras
 sudo systemctl restart klipper         # a plain RESTART keeps old Python modules loaded
 ```
@@ -83,7 +83,7 @@ For updates through Moonraker, add to `moonraker.conf`:
 [update_manager nvram_resume]
 type: git_repo
 path: ~/klipper-nvram-resume
-origin: <this repo's URL>
+origin: https://github.com/ezrec/klipper-nvram-resume.git
 primary_branch: main
 managed_services: klipper
 ```
