@@ -6,7 +6,7 @@
 # A resume re-homes X and Y wherever the print stopped, so it only lines up
 # with the print if homing gives the same coordinates from anywhere on the
 # bed. This homes X at three Y positions and Y at three X positions (three
-# times each) and reports where each endstop triggered, from the stepper
+# times each, or --points positions) and reports where each endstop triggered, from the stepper
 # motor counts, to one microstep.
 #
 # Run it on the printer host while idle, with all axes homed and nothing on
@@ -28,6 +28,8 @@ ap = argparse.ArgumentParser(description='X/Y homing consistency test')
 ap.add_argument('--url', default='http://localhost:7125', help='Moonraker')
 ap.add_argument('--z', type=float, default=40., help='safe height, mm')
 ap.add_argument('--repeats', type=int, default=3)
+ap.add_argument('--points', type=int, default=3,
+                help='positions along the other axis (at least 2)')
 args = ap.parse_args()
 
 
@@ -83,7 +85,8 @@ gcode('G90\nG1 Z%.1f F600' % args.z)
 worst = 0.
 for axis, other, i, j in (('X', 'Y', 0, 1), ('Y', 'X', 1, 0)):
     first, allv = None, []
-    for f in (.9, .5, .1):
+    for k in range(args.points):
+        f = .9 - .8 * k / (args.points - 1)
         vals = []
         for n in range(args.repeats):
             pos = {i: at(i, .25), j: at(j, f)}
