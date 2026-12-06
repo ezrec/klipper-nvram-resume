@@ -4,8 +4,9 @@ Power-loss recovery for [Klipper](https://www.klipper3d.org/) that doesn't trust
 
 Most Klipper power-loss scripts save progress to a file on the host's SD card, typically once per layer. That file is the first thing to suffer when the power drops mid-write. This module keeps its state in a small **I2C FRAM** (or EEPROM) on the host instead:
 
-- **No UPS, no power-fail sensing:** progress is written once a second, all the time. FRAM keeps data unpowered and is rated for about 10¹² writes.
+- **No UPS, no power-fail sensing:** progress is written once a second, all the time, and again as soon as each Z change has run. FRAM keeps data unpowered and is rated for about 10¹² writes.
 - **Offset of what actually ran:** the saved file offset only advances once the moves before it have *executed*, not merely been read ahead by Klipper. A resume repeats at most about a second of printing and skips nothing.
+- **Z you can trust:** every Z change (layer change or Z hop) is recorded the moment its move finishes, so the recorded Z is the nozzle's real height unless the power fails during the Z move itself. That's what lets the example macros skip homing Z.
 - **Klipper's live state, not a re-parse of the G-code:** position, heater targets, fan, speed and flow factors (`M220`/`M221`), pressure advance, acceleration and the gcode Z offset are stored with each offset. Changes made from Mainsail or Fluidd survive a resume too.
 - **Torn writes can't produce a wrong state:** every record carries a CRC32. A write cut short by the outage is simply invalid, and recovery uses the record before it.
 
@@ -100,7 +101,8 @@ Without the memory chip the module logs `nvram_resume: no memory at i2c-1 0x50 .
 #   0 for FRAM. For an EEPROM, its page size (64 for a 24LC256): writes are
 #   split at page boundaries and wait out each page's write cycle.
 #period: 1.0
-#   Seconds between progress records.
+#   Seconds between progress records. Z changes are also recorded as
+#   soon as they've run, whatever the period.
 #adhesion: PLA:40, PETG:55, PCTG:55, ABS:85, ASA:85
 #   Lowest bed temperature (C) at which a part of that filament type is
 #   assumed to still be stuck. These defaults are guesses: calibrate them
@@ -165,10 +167,12 @@ If the part has let go but can be fixed (taped or glued back down), keep the rec
 
 ## Requirements and limits
 
-- **No Z hop in the slicer.** Z must only change at layer changes, so the recorded Z is where the nozzle physically was. No vase mode.
+- **Z hop is fine.** Each Z change is recorded once it has run, so the recorded Z is the nozzle's real height. The one exception is a power cut during a Z move itself, which leaves Z off by up to that move's height; Z hop adds more of those short windows. If your macros home Z (deltas, Z-max endstops), Z hop doesn't matter at all. With an EEPROM instead of FRAM, Z hop also wears it faster (each hop is two extra writes).
+- **No vase mode.** Z changes continuously, so there's never a moment when the recorded Z is exact.
 - **With the example macros, the Z axis must hold its position unpowered** (typical for lead screws). The steppers snapping to a full step on power loss is well under a layer height on common lead screws.
 - **One extruder and a `[heater_bed]`.**
 - **Excluded objects** (`EXCLUDE_OBJECT`) aren't restored.
+- **Macros called from the file** (e.g. `M600` for a filament change): a power cut while one is running resumes after it, not in the middle or before it.
 - **The adaptive mesh doesn't survive a reboot.** The example resume loads the `default` mesh profile if there is one. Setting `fade_end` (e.g. 10 mm) in `[bed_mesh]` makes that irrelevant beyond the first few millimetres.
 - **Filenames up to 1 KB.**
 
@@ -215,7 +219,7 @@ The newest record is the valid one with the highest `age`, and the next write go
 python3 test_nvram_resume.py
 ```
 
-The test cuts power after every possible byte of each write sequence: a progress record (with the ring empty and wrapped), starting a new print over a cleared or a leftover record, clearing, resuming, and 32-byte EEPROM page splits. In each case it checks that a rebooted reader sees exactly the state before the write or the state after it, never a mix. It also flips every byte of a record and renders the example macros from the parameters the module passes, and runs `NVRAM_RESUME_PRINT` and the recovery start-up against fake Klipper objects (homing refusal, a running print, the missing-call warning). Finally, it runs the real I2C access code against a fake i2c-dev that, like Linux's, returns at most 8192 bytes per `read()`.
+The test cuts power after every possible byte of each write sequence: a progress record (with the ring empty and wrapped), starting a new print over a cleared or a leftover record, clearing, resuming, and 32-byte EEPROM page splits. In each case it checks that a rebooted reader sees exactly the state before the write or the state after it, never a mix. It also flips every byte of a record and renders the example macros from the parameters the module passes, and runs `NVRAM_RESUME_PRINT` and the recovery start-up against fake Klipper objects (homing refusal, a running print, the missing-call warning). It drives the print-time side through fake toolhead and file objects too: a Z change is written as soon as its move has run (no sooner than 50 ms after the previous write), X/Y moves and moves from outside the file aren't, and the recorded offset matches the recorded state whether a sample lands inside a file line or between lines. Finally, it runs the real I2C access code against a fake i2c-dev that, like Linux's, returns at most 8192 bytes per `read()`.
 
 ### Tested on
 

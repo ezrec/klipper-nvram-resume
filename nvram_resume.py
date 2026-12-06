@@ -14,7 +14,7 @@
 #           An empty filename means "no print". filament is the slicer's
 #           filament_type (e.g. PCTG), the key into the adhesion table.
 #   0x0440  ring of 256 progress records, 64 bytes each, written in turn
-#           once a second (wear leveling):
+#           once a second and after every Z change (wear leveling):
 #           age:u32 offset:u40 flags:u8 (2 reserved bytes) x y z
 #           extruder bed fan speed flow pa accel z_offset e (f32 each)
 #           crc32. Reserved bytes are written as zero.
@@ -26,6 +26,9 @@
 # The other fields are Klipper's live state when the parser was at offset
 # (G-code position, heater targets, fan, M220/M221 factors, pressure
 # advance, max_accel, SET_GCODE_OFFSET Z), so UI overrides survive too.
+# A move transform also records each Z change from the file as soon as its
+# move has run, so the recorded Z is the nozzle's real height except during
+# a Z move itself: macros can trust Z even with Z hop.
 #
 # Each write commits on its last CRC byte: cut short, a record is simply
 # invalid, so recovery sees either the state before the write or after it.
@@ -63,6 +66,8 @@ REC_SIZE = RECORD.size + 4   # 64: one 24LC256 page
 MEM_SIZE = 32768
 I2C_SLAVE = 0x0703
 I2C_MAX = 8192               # i2c-dev's per-read() limit
+WAKE_MARGIN = 0.005          # s after a Z move's end before recording it
+Z_GAP = 0.05                 # s between Z-triggered writes (vase mode: 20/s)
 
 
 def chunks(addr, data, page):
@@ -255,6 +260,7 @@ class NVRAMResume:
         self.file = None         # the print the stored record describes
         self.written = None
         self.samples = collections.deque()
+        self.last_write = 0.     # reactor time of the newest record
         self.acted = False       # PRINT or CLEAR has run since startup
         self.printer.register_event_handler('klippy:ready', self._ready)
         for name, desc in (
@@ -287,10 +293,16 @@ class NVRAMResume:
             self.store = None
             return
         self.fan = lookup('fan', None)
+        # Above bed_mesh (so Z is the G-code's, not the mesh's); transforms
+        # added later (exclude_object, tuning_tower) chain on top of it.
+        self.last_z = None
+        self.next_transform = self.gcode_move.set_move_transform(self,
+                                                                 force=True)
         # Let the bed thermistor report before deciding.
         self.reactor.register_timer(self._recover,
                                     self.reactor.monotonic() + 2.)
-        self.reactor.register_timer(self._tick, self.reactor.NOW)
+        self.next_tick = self.reactor.NOW
+        self.timer = self.reactor.register_timer(self._tick, self.next_tick)
 
     def _path(self, name):
         return os.path.join(self.sdcard.sdcard_dirname, name)
@@ -357,16 +369,63 @@ class NVRAMResume:
                 ex['pressure_advance'], self.toolhead.max_accel,
                 gm['homing_origin'].z, p.e)
 
+    def _sample(self, eventtime, urgent=False):
+        """Queue the parser's state, to be written once its moves have run.
+        The parser is at the reported position right now, so the snapshot
+        matches it; the callback fires with the end time of the last
+        queued move, i.e. when everything before that position has run."""
+        sd = self.sdcard
+        # Inside a file line (ticks mostly land in a G1's toolhead pause),
+        # the G-code state already includes that line: resume after it.
+        # ponytail: mid-macro, the rest of that macro is skipped on resume.
+        pos = sd.next_file_position if sd.cmd_from_sd else sd.file_position
+        s = (pos, self._snapshot(eventtime))
+
+        def done(pt):
+            self.samples.append((pt, s, urgent))
+            if urgent:
+                self._wake(self._when(pt))
+        self.toolhead.register_lookahead_callback(done)
+
+    def _when(self, pt):
+        """The reactor time just after print time pt, but at least Z_GAP
+        after the last write."""
+        now = self.reactor.monotonic()
+        return max(now + pt - self.mcu.estimated_print_time(now)
+                   + WAKE_MARGIN, self.last_write + Z_GAP)
+
+    def _wake(self, t):
+        if t < self.next_tick:
+            self.next_tick = t
+            self.reactor.update_timer(self.timer, t)
+
+    # --- move transform: record each Z change as soon as it has run
+    def get_position(self):
+        return self.next_transform.get_position()
+
+    def move(self, newpos, speed):
+        self.next_transform.move(newpos, speed)
+        if newpos[2] != self.last_z:
+            self.last_z = newpos[2]
+            if self.file is not None and self.sdcard.cmd_from_sd:
+                self._sample(self.reactor.monotonic(), urgent=True)
+
     def _tick(self, eventtime):
         if self.printer.is_shutdown():
             # A browning-out 24 V rail can shut Klipper down just before
             # the Pi dies; keep the record exactly as it is.
-            return self.reactor.NEVER
+            self.next_tick = self.reactor.NEVER
+            return self.next_tick
         try:
             self._update(eventtime)
         except (OSError, ValueError):
             logging.exception('nvram_resume: write failed')
-        return eventtime + self.period
+        self.next_tick = eventtime + self.period
+        for pt, s, urgent in self.samples:     # in print-time order
+            if urgent:
+                self.next_tick = min(self.next_tick, self._when(pt))
+                break
+        return self.next_tick
 
     def _update(self, eventtime):
         state = self.print_stats.state
@@ -380,13 +439,7 @@ class NVRAMResume:
                 self.store.begin(fname, filament_type(self._path(fname)))
                 self.file = fname
             if not self.toolhead.special_queuing_state:
-                # The parser is at pos right now, so the snapshot matches
-                # it. The callback fires with the end time of the last
-                # queued move, i.e. when everything before pos has run.
-                pos = self.sdcard.file_position
-                vals = self._snapshot(eventtime)
-                self.toolhead.register_lookahead_callback(
-                    lambda pt, s=(pos, vals): self.samples.append((pt, s)))
+                self._sample(eventtime)
             now = self.mcu.estimated_print_time(eventtime)
             best = None
             while self.samples and self.samples[0][0] <= now:
@@ -394,6 +447,7 @@ class NVRAMResume:
             if best is not None and best[0] != self.written:
                 self.store.progress(*best)
                 self.written = best[0]
+                self.last_write = eventtime
         elif self.file is not None and state in ('complete', 'cancelled'):
             # Not 'error': an outage can raise one in the last milliseconds.
             self._clear()

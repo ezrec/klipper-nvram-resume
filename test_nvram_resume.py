@@ -362,6 +362,107 @@ for bed, does, warn in ((60., 'PRINT', False), (60., '', True),
     assert (nv.store.resolve(lambda n: f.name) == 'no print recorded') \
         == (does == 'CLEAR')
 
+# 13. while printing: a Z change from the file is recorded as soon as its
+#     move has run, not at the next periodic tick; X/Y moves aren't; a
+#     sample taken inside a file line resumes after that line (its state
+#     already includes it), one taken between lines resumes at the next.
+class Printing:
+    def __init__(self):
+        nv = self.nv = NVRAMResume.__new__(NVRAMResume)
+        nv.store = Store(FakeMem())
+        nv.file = os.path.basename(f.name)
+        nv.store.begin(nv.file, 'PCTG')
+        nv.period, nv.written = 1., None
+        nv.samples = collections.deque()
+        self.now, self.callbacks, self.moves, self.timer = 0., [], [], None
+        self.pos = [0., 0., .2, 0.]
+        nv.printer = Obj(is_shutdown=lambda: False)
+        nv.reactor = Obj(monotonic=lambda: self.now, NEVER=9e9,
+                         update_timer=lambda t, w: setattr(self, 'timer', w))
+        nv.mcu = Obj(estimated_print_time=lambda e: e)  # print time = clock
+        nv.print_stats = Obj(state='printing', filename=nv.file)
+        nv.sdcard = Obj(current_file=1, cmd_from_sd=True, file_position=100,
+                        next_file_position=120,
+                        sdcard_dirname=os.path.dirname(f.name))
+        nv.toolhead = Obj(special_queuing_state='', max_accel=2400.,
+                          register_lookahead_callback=self.callbacks.append)
+        nv.next_transform = Obj(move=lambda p, s: self.moves.append(p),
+                                get_position=lambda: self.pos)
+        nv.gcode_move = Obj(get_status=lambda e: {
+            'gcode_position': Obj(x=self.pos[0], y=self.pos[1],
+                                  z=self.pos[2], e=self.pos[3]),
+            'absolute_coordinates': True, 'absolute_extrude': False,
+            'speed_factor': 1., 'extrude_factor': 1.,
+            'homing_origin': Obj(z=0.)})
+        nv.extruder = Obj(get_status=lambda e: {'target': 245.,
+                                                'pressure_advance': .03})
+        nv.bed = Obj(get_status=lambda e: {'target': 70.})
+        nv.fan, nv.last_z = None, .2
+        nv.next_tick, nv.timer, nv.last_write = 1., 'tick', -1.
+
+    def move(self, x, y, z):
+        self.pos = [x, y, z, 0.]
+        self.nv.move(list(self.pos), 100.)
+
+    def flush(self, pt):
+        """The lookahead queue reaches the toolhead: moves end at pt."""
+        cbs, self.callbacks[:] = list(self.callbacks), []
+        for cb in cbs:
+            cb(pt)
+
+    def newest(self):
+        r = read_ring(self.nv.store.mem)
+        return (r[0][1], round(r[0][3][3], 3)) if r else None
+
+p = Printing()
+p.move(10., 10., .2)                       # X/Y only: nothing queued
+assert p.callbacks == [] and p.moves[-1] == [10., 10., .2, 0.]
+assert p.nv.get_position() is p.pos
+p.move(10., 10., .6)                       # Z hop, inside line 100..120
+p.move(20., 10., .6)                       # same Z: no new sample
+assert len(p.callbacks) == 1
+p.flush(.3)                                # the hop ends at print time .3
+assert abs(p.timer - (.3 + WAKE_MARGIN)) < 1e-9, p.timer   # woken early
+p.now = .3 + WAKE_MARGIN
+nxt = p.nv._tick(p.now)
+assert p.newest() == (120, .6), p.newest()  # after the line, at the hop
+assert p.nv.last_write == p.now
+assert abs(nxt - (p.now + 1.)) < 1e-9, nxt
+# Two Z changes queued: after the first is written, the tick is due
+# again at the second's end, not a period later.
+p.nv.sdcard.file_position, p.nv.sdcard.next_file_position = 120, 140
+p.move(20., 10., .2)
+p.nv.sdcard.file_position, p.nv.sdcard.next_file_position = 140, 160
+p.move(20., 20., .6)
+p.flush(.5)
+p.callbacks.append(lambda pt: p.nv.samples.append((.8, (160, None), True)))
+p.flush(.8)
+p.now = .5 + WAKE_MARGIN
+nxt = p.nv._tick(p.now)   # its own periodic sample lands too: drop it
+assert abs(nxt - (.8 + WAKE_MARGIN)) < 1e-9, nxt
+assert p.newest() == (160, .6), p.newest()
+# Z changes right after a write wait out Z_GAP (vase mode would otherwise
+# write after every segment).
+p = Printing()
+p.nv.last_write = p.now = 1.
+p.nv.next_tick = 2.
+p.move(10., 10., .6)
+p.flush(1.01)
+assert abs(p.timer - (1. + Z_GAP)) < 1e-9, p.timer
+# Not from the file (a macro, the console): no record.
+p = Printing()
+p.nv.sdcard.cmd_from_sd = False
+p.move(10., 10., .6)
+assert p.callbacks == []
+# Periodic samples: between lines, file_position is the next line
+# (next_file_position can be stale, from before the print started).
+p.nv.sdcard.file_position, p.nv.sdcard.next_file_position = 120, 9999
+p.nv._tick(0.)
+p.flush(0.)
+p.now = 1.
+p.nv._tick(1.)
+assert p.newest() == (120, .6), p.newest()
+
 os.unlink(f.name)
 
 # 12. the real I2CMem over a fake i2c-dev that, like the kernel's, caps
