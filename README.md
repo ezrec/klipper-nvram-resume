@@ -9,7 +9,7 @@ Most Klipper power-loss scripts save progress to a file on the host's SD card, t
 - **Klipper's live state, not a re-parse of the G-code:** position, heater targets, fan, speed and flow factors (`M220`/`M221`), pressure advance, acceleration and the gcode Z offset are stored with each offset. Changes made from Mainsail or Fluidd survive a resume too.
 - **Torn writes can't produce a wrong state:** every record carries a CRC32. A write cut short by the outage is simply invalid, and recovery uses the record before it.
 
-> **Status:** early. The storage layer is covered by tests that cut power after every byte of every write sequence. The Klipper side hasn't been through a real power cut yet; see [Testing](#testing).
+> **Status:** early. The storage layer is covered by tests that cut power after every byte of every write sequence. Real power cuts have been tested on one printer so far: a CoreXY whose Z holds still unpowered (see [Tested on](#tested-on)). Other kinematics are untested.
 
 ## What happens at power-up
 
@@ -215,7 +215,13 @@ The newest record is the valid one with the highest `age`, and the next write go
 python3 test_nvram_resume.py
 ```
 
-The test cuts power after every possible byte of each write sequence: a progress record (with the ring empty and wrapped), starting a new print over a cleared or a leftover record, clearing, resuming, and 32-byte EEPROM page splits. In each case it checks that a rebooted reader sees exactly the state before the write or the state after it, never a mix. It also flips every byte of a record and renders the example macros from the parameters the module passes, and runs `NVRAM_RESUME_PRINT` and the recovery start-up against fake Klipper objects (homing refusal, a running print, the missing-call warning).
+The test cuts power after every possible byte of each write sequence: a progress record (with the ring empty and wrapped), starting a new print over a cleared or a leftover record, clearing, resuming, and 32-byte EEPROM page splits. In each case it checks that a rebooted reader sees exactly the state before the write or the state after it, never a mix. It also flips every byte of a record and renders the example macros from the parameters the module passes, and runs `NVRAM_RESUME_PRINT` and the recovery start-up against fake Klipper objects (homing refusal, a running print, the missing-call warning). Finally, it runs the real I2C access code against a fake i2c-dev that, like Linux's, returns at most 8192 bytes per `read()`.
+
+### Tested on
+
+| Printer | Kinematics | Host, memory | Klipper | Result |
+|---|---|---|---|---|
+| Goliath (custom, 460×480×480) | CoreXY, lead-screw Z that holds unpowered | Raspberry Pi 5, Adafruit #1895 FRAM | v0.13.0-816 | Z hold, short outage (resumed, aligned layers, a blob at the stop point) and long outage (tested with a raised `adhesion` threshold) all pass. `adhesion` not yet calibrated from a cooling curve. |
 
 Hardware checklist for a new printer:
 1. Z hold (unless your macros home Z): move to a known height, cut mains for 30 s, and check the height with a feeler gauge.
