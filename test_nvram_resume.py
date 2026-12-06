@@ -428,18 +428,28 @@ nxt = p.nv._tick(p.now)
 assert p.newest() == (120, .6), p.newest()  # after the line, at the hop
 assert p.nv.last_write == p.now
 assert abs(nxt - (p.now + 1.)) < 1e-9, nxt
-# Two Z changes queued: after the first is written, the tick is due
-# again at the second's end, not a period later.
+# Down then up (a hop's descent, then a climb): the descent is recorded
+# Z_LEAD before its move starts, so the recorded Z is never above the
+# nozzle; the tick is then due again at the climb's end. A queued
+# periodic sample due no sooner is replaced by the newer descent.
+p.callbacks.clear()                        # the last tick's own sample
+p.nv.samples.append((.5, (130, None), None))
 p.nv.sdcard.file_position, p.nv.sdcard.next_file_position = 120, 140
-p.move(20., 10., .2)
+p.move(20., 10., .2)                       # down: sampled before the move
+assert p.moves[-1] == [20., 10., .2, 0.]
 p.nv.sdcard.file_position, p.nv.sdcard.next_file_position = 140, 160
-p.move(20., 20., .6)
-p.flush(.5)
-p.callbacks.append(lambda pt: p.nv.samples.append((.8, (160, None), True)))
-p.flush(.8)
-p.now = .5 + WAKE_MARGIN
-nxt = p.nv._tick(p.now)   # its own periodic sample lands too: drop it
+p.move(20., 20., .6)                       # up: sampled after the move
+assert len(p.callbacks) == 2
+p.callbacks.pop(0)(.5)                     # the descent starts at .5
+assert abs(p.timer - (.5 - Z_LEAD + WAKE_MARGIN)) < 1e-9, p.timer
+assert [d for d, s, g in p.nv.samples] == [.5 - Z_LEAD], p.nv.samples
+p.callbacks.pop(0)(.8)                     # the climb ends at .8
+p.now = .5 - Z_LEAD + WAKE_MARGIN
+nxt = p.nv._tick(p.now)
+assert p.newest() == (140, .2), p.newest()  # written before the descent
 assert abs(nxt - (.8 + WAKE_MARGIN)) < 1e-9, nxt
+p.now = nxt
+p.nv._tick(p.now)
 assert p.newest() == (160, .6), p.newest()
 # Z changes right after a write wait out Z_GAP (vase mode would otherwise
 # write after every segment).
@@ -449,6 +459,13 @@ p.nv.next_tick = 2.
 p.move(10., 10., .6)
 p.flush(1.01)
 assert abs(p.timer - (1. + Z_GAP)) < 1e-9, p.timer
+# ...but a descent doesn't wait: its record must land before it starts.
+p = Printing()
+p.nv.last_z, p.nv.next_tick = .6, 2.
+p.nv.last_write = p.now = 1.
+p.move(10., 10., .2)
+p.flush(1.04)
+assert abs(p.timer - (1.04 - Z_LEAD + WAKE_MARGIN)) < 1e-9, p.timer
 # Not from the file (a macro, the console): no record.
 p = Printing()
 p.nv.sdcard.cmd_from_sd = False

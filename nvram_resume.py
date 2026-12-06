@@ -26,9 +26,10 @@
 # The other fields are Klipper's live state when the parser was at offset
 # (G-code position, heater targets, fan, M220/M221 factors, pressure
 # advance, max_accel, SET_GCODE_OFFSET Z), so UI overrides survive too.
-# A move transform also records each Z change from the file as soon as its
-# move has run, so the recorded Z is the nozzle's real height except during
-# a Z move itself: macros can trust Z even with Z hop.
+# A move transform also records each Z change from the file: upward ones as
+# soon as the move has run, downward ones just before it starts. So the
+# recorded Z is the nozzle's real height except during a Z move, and never
+# above it: macros can trust Z even with Z hop.
 #
 # Each write commits on its last CRC byte: cut short, a record is simply
 # invalid, so recovery sees either the state before the write or after it.
@@ -68,6 +69,7 @@ I2C_SLAVE = 0x0703
 I2C_MAX = 8192               # i2c-dev's per-read() limit
 WAKE_MARGIN = 0.005          # s after a Z move's end before recording it
 Z_GAP = 0.05                 # s between Z-triggered writes (vase mode: 20/s)
+Z_LEAD = 0.025               # s before a downward Z move to record it
 
 
 def chunks(addr, data, page):
@@ -369,11 +371,13 @@ class NVRAMResume:
                 ex['pressure_advance'], self.toolhead.max_accel,
                 gm['homing_origin'].z, p.e)
 
-    def _sample(self, eventtime, urgent=False):
+    def _sample(self, eventtime, lead=0., gap=None):
         """Queue the parser's state, to be written once its moves have run.
         The parser is at the reported position right now, so the snapshot
         matches it; the callback fires with the end time of the last
-        queued move, i.e. when everything before that position has run."""
+        queued move, i.e. when everything before that position has run.
+        A Z change (gap not None) wakes the timer for it, lead seconds
+        before that time, and at least gap after the last write."""
         sd = self.sdcard
         # Inside a file line (ticks mostly land in a G1's toolhead pause),
         # the G-code state already includes that line: resume after it.
@@ -382,33 +386,45 @@ class NVRAMResume:
         s = (pos, self._snapshot(eventtime))
 
         def done(pt):
-            self.samples.append((pt, s, urgent))
-            if urgent:
-                self._wake(self._when(pt))
+            due = pt - lead
+            # Queued samples due no sooner are older: this one replaces them.
+            while self.samples and self.samples[-1][0] >= due:
+                self.samples.pop()
+            self.samples.append((due, s, gap))
+            if gap is not None:
+                self._wake(self._when(due, gap))
         self.toolhead.register_lookahead_callback(done)
 
-    def _when(self, pt):
-        """The reactor time just after print time pt, but at least Z_GAP
+    def _when(self, pt, gap):
+        """The reactor time just after print time pt, but at least gap
         after the last write."""
         now = self.reactor.monotonic()
         return max(now + pt - self.mcu.estimated_print_time(now)
-                   + WAKE_MARGIN, self.last_write + Z_GAP)
+                   + WAKE_MARGIN, self.last_write + gap)
 
     def _wake(self, t):
         if t < self.next_tick:
             self.next_tick = t
             self.reactor.update_timer(self.timer, t)
 
-    # --- move transform: record each Z change as soon as it has run
+    # --- move transform: record each Z change from the file promptly, so
+    # the recorded Z is never above the nozzle: a cut mid-move then resumes
+    # a little high, never into the part.
     def get_position(self):
         return self.next_transform.get_position()
 
     def move(self, newpos, speed):
-        self.next_transform.move(newpos, speed)
-        if newpos[2] != self.last_z:
-            self.last_z = newpos[2]
-            if self.file is not None and self.sdcard.cmd_from_sd:
-                self._sample(self.reactor.monotonic(), urgent=True)
+        z, self.last_z = self.last_z, newpos[2]
+        if z == newpos[2] or self.file is None or not self.sdcard.cmd_from_sd:
+            self.next_transform.move(newpos, speed)
+        elif z is not None and newpos[2] < z:
+            # Down: record the new Z just before the move starts.
+            self._sample(self.reactor.monotonic(), lead=Z_LEAD, gap=0.)
+            self.next_transform.move(newpos, speed)
+        else:
+            # Up: record it once the move has finished.
+            self.next_transform.move(newpos, speed)
+            self._sample(self.reactor.monotonic(), gap=Z_GAP)
 
     def _tick(self, eventtime):
         if self.printer.is_shutdown():
@@ -421,9 +437,9 @@ class NVRAMResume:
         except (OSError, ValueError):
             logging.exception('nvram_resume: write failed')
         self.next_tick = eventtime + self.period
-        for pt, s, urgent in self.samples:     # in print-time order
-            if urgent:
-                self.next_tick = min(self.next_tick, self._when(pt))
+        for due, s, gap in self.samples:       # in print-time order
+            if gap is not None:
+                self.next_tick = min(self.next_tick, self._when(due, gap))
                 break
         return self.next_tick
 
