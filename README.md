@@ -170,6 +170,7 @@ If the part has let go but can be fixed (taped or glued back down), keep the rec
 - **No Z hop in the slicer, if your macros trust Z** (the example macros: Cartesian, CoreXY, bed-slingers). A power cut during a Z move leaves the nozzle up to that move's height *above* the recorded Z, so the resume prints that much too high: never into the part, but the print is lost. Layer changes are short and rare, but every hop adds such a window (on a test print with 2 mm hops at 10 mm/s, about half of each short travel). If your macros home Z instead (deltas, Z-max endstops), Z hop is fine.
 - **No vase mode.** Z changes continuously, so there's never a moment when the recorded Z is exact.
 - **With the example macros, the Z axis must hold its position unpowered** (typical for lead screws). The steppers snapping to a full step on power loss is well under a layer height on common lead screws.
+- **X/Y homing must give the same coordinates wherever it starts.** The resume re-homes X and Y from wherever the print stopped, while the print's own coordinates come from wherever `PRINT_START` homed. If homing X gives a different result depending on Y (or Y on X), every layer after the resume is shifted by the difference. On a CoreXY this is usually unequal belt tension or a belt not running parallel to its rail; one test printer was off by up to 2 mm across the bed. Check yours with `homing_test.py` (see [Testing](#testing)).
 - **One extruder and a `[heater_bed]`.**
 - **Excluded objects** (`EXCLUDE_OBJECT`) aren't restored.
 - **Macros called from the file** (e.g. `M600` for a filament change): a power cut while one is running resumes after it, not in the middle or before it.
@@ -228,6 +229,7 @@ The test cuts power after every possible byte of each write sequence: a progress
 | Goliath (custom, 460×480×480) | CoreXY, lead-screw Z that holds unpowered | Raspberry Pi 5, Adafruit #1895 FRAM | v0.13.0-816 | Z hold, short outage (resumed, aligned layers, a blob at the stop point) and long outage (tested with a raised `adhesion` threshold) all pass. `adhesion` not yet calibrated from a cooling curve. |
 
 Hardware checklist for a new printer:
+0. Homing consistency (Cartesian and CoreXY): with all axes homed and the bed clear, run `python3 ~/klipper-nvram-resume/homing_test.py` on the printer host. It homes X at three Y positions and Y at three X positions, three times each, and reports where each endstop triggered, from the stepper motor counts. From one spot, a good switch repeats within about 0.05 mm; the overall spread should be about the same. If it reports more than 0.2 mm, fix the mechanics first: a resume will be off by that much.
 1. Z hold (unless your macros home Z): move to a known height, cut mains for 30 s, and check the height with a feeler gauge.
 2. Short outage: unplug mid-print for about 10 s; expect a resume with aligned layers.
 3. Long outage: unplug until the bed is below the threshold; expect nozzle heat, XY home, and the heaters off.
