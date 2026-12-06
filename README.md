@@ -49,6 +49,8 @@ dtparam=i2c_arm=on
 dtparam=i2c_arm_baudrate=400000
 ```
 
+Leave WP unconnected, or tie it low. Wired to a Pi GPIO, it must be driven low from boot (e.g. `gpio=4=op,dl` for GPIO4): the Pi's default pull-ups on GPIO0–8 overpower the breakout's pull-down, and a write-protected FRAM NAKs every write (`[Errno 121] Remote I/O error`) while reads still work.
+
 Make sure `i2c-dev` loads at boot (`echo i2c-dev | sudo tee /etc/modules-load.d/i2c-dev.conf`) and that the Klipper user is in the `i2c` group. The module talks to `/dev/i2c-1` directly and needs no kernel driver or Python packages. At 400 kHz each one-second update blocks Klipper's reactor for about 1.6 ms.
 
 ## Install
