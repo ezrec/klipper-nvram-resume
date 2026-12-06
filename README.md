@@ -6,7 +6,7 @@ Most Klipper power-loss scripts save progress to a file on the host's SD card, t
 
 - **No UPS, no power-fail sensing:** progress is written once a second, all the time, and again as soon as each Z change has run. FRAM keeps data unpowered and is rated for about 10¹² writes.
 - **Offset of what actually ran:** the saved file offset only advances once the moves before it have *executed*, not merely been read ahead by Klipper. A resume repeats at most about a second of printing and skips nothing.
-- **Z you can trust:** every Z change (layer change or Z hop) is recorded straight away: upward ones the moment the move finishes, downward ones just before the move starts. So the recorded Z is the nozzle's real height unless the power fails during a Z move, and even then it's never above the nozzle: the worst case is a resume that prints a little high, never one that drives into the part. That's what lets the example macros skip homing Z.
+- **Z you can trust:** every Z change is recorded straight away: upward ones the moment the move finishes, downward ones just before the move starts. So the recorded Z is the nozzle's real height unless the power fails during a Z move, and even then it's never above the nozzle: the worst case is a resume that prints a little high, never one that drives into the part. That's what lets the example macros skip homing Z.
 - **Klipper's live state, not a re-parse of the G-code:** position, heater targets, fan, speed and flow factors (`M220`/`M221`), pressure advance, acceleration and the gcode Z offset are stored with each offset. Changes made from Mainsail or Fluidd survive a resume too.
 - **Torn writes can't produce a wrong state:** every record carries a CRC32. A write cut short by the outage is simply invalid, and recovery uses the record before it.
 
@@ -167,7 +167,7 @@ If the part has let go but can be fixed (taped or glued back down), keep the rec
 
 ## Requirements and limits
 
-- **Z hop is fine.** Each Z change is recorded straight away, so the recorded Z is the nozzle's real height. The one exception is a power cut during a Z move itself: then the nozzle is up to that move's height *above* the recorded Z, so the resume prints that much too high (never into the part). Z hop adds more of those short windows. If your macros home Z (deltas, Z-max endstops), Z hop doesn't matter at all. With an EEPROM instead of FRAM, Z hop also wears it faster (each hop is two extra writes).
+- **No Z hop in the slicer, if your macros trust Z** (the example macros: Cartesian, CoreXY, bed-slingers). A power cut during a Z move leaves the nozzle up to that move's height *above* the recorded Z, so the resume prints that much too high: never into the part, but the print is lost. Layer changes are short and rare, but every hop adds such a window (on a test print with 2 mm hops at 10 mm/s, about half of each short travel). If your macros home Z instead (deltas, Z-max endstops), Z hop is fine.
 - **No vase mode.** Z changes continuously, so there's never a moment when the recorded Z is exact.
 - **With the example macros, the Z axis must hold its position unpowered** (typical for lead screws). The steppers snapping to a full step on power loss is well under a layer height on common lead screws.
 - **One extruder and a `[heater_bed]`.**
