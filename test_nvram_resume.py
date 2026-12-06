@@ -363,4 +363,43 @@ for bed, does, warn in ((60., 'PRINT', False), (60., '', True),
         == (does == 'CLEAR')
 
 os.unlink(f.name)
+
+# 12. the real I2CMem over a fake i2c-dev that, like the kernel's, caps
+#     each read() at 8192 bytes: a ring filled past slot 127 (an 8 KB
+#     read's worth) must still resolve to its newest record.
+import types
+import nvram_resume
+
+class FakeI2CDev:
+    def __init__(self):
+        self.b, self.ptr = bytearray(MEM_SIZE), 0
+
+    def write(self, fd, data):
+        self.ptr = int.from_bytes(data[:2], 'big')
+        self.b[self.ptr:self.ptr + len(data) - 2] = data[2:]
+        return len(data)
+
+    def read(self, fd, n):
+        d = bytes(self.b[self.ptr:self.ptr + min(n, 8192)])
+        self.ptr += len(d)
+        return d
+
+dev = FakeI2CDev()
+real_os = nvram_resume.os
+nvram_resume.os = types.SimpleNamespace(read=dev.read, write=dev.write)
+try:
+    mem = object.__new__(I2CMem)
+    mem.fd, mem.page = 0, 0
+    s = Store(mem)
+    s.begin('a', 'PCTG')
+    for i in range(RING_LEN + 44):
+        s.progress(i, S(i))
+    ring = read_ring(mem)
+    assert len(ring) == RING_LEN, len(ring)
+    assert ring[0][:3] == (RING_LEN + 44, RING_LEN + 43, 43), ring[0][:3]
+    s = Store(mem)
+    assert (s.age, s.slot) == (RING_LEN + 44, 43), (s.age, s.slot)
+finally:
+    nvram_resume.os = real_os
+
 print('nvram_resume self-check ok')

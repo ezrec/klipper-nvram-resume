@@ -62,6 +62,7 @@ MAX_OFFSET = 1 << 40         # 1 TB of G-code
 REC_SIZE = RECORD.size + 4   # 64: one 24LC256 page
 MEM_SIZE = 32768
 I2C_SLAVE = 0x0703
+I2C_MAX = 8192               # i2c-dev's per-read() limit
 
 
 def chunks(addr, data, page):
@@ -91,8 +92,16 @@ class I2CMem:
                 time.sleep(0.001)
 
     def read(self, addr, n):
-        self._io(lambda: os.write(self.fd, addr.to_bytes(2, 'big')))
-        return self._io(lambda: os.read(self.fd, n))
+        # i2c-dev returns at most 8192 bytes per read(), silently.
+        out = b''
+        while len(out) < n:
+            a = addr + len(out)
+            self._io(lambda: os.write(self.fd, a.to_bytes(2, 'big')))
+            d = self._io(lambda: os.read(self.fd, min(n - len(out), I2C_MAX)))
+            if not d:
+                raise OSError('nvram_resume: empty read at 0x%04x' % (a,))
+            out += d
+        return out
 
     def write(self, addr, data):
         for a, d in chunks(addr, data, self.page):
